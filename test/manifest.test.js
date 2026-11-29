@@ -40,6 +40,8 @@ test('CLI output preserves contracts and includes the app settings view and API'
   checkContracts(require(builtPath));
   const buildDir = join(__dirname, '../.homeybuild');
   assert.equal(existsSync(join(buildDir, 'settings/index.html')), true);
+  assert.equal(existsSync(join(buildDir, 'settings/manager.css')), true);
+  assert.equal(existsSync(join(buildDir, 'settings/manager.js')), true);
   assert.equal(existsSync(join(buildDir, 'api.js')), true);
   assert.equal(existsSync(join(buildDir, 'test')), false);
   assert.equal(existsSync(join(buildDir, 'env.json')), false);

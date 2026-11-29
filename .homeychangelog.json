@@ -13,5 +13,8 @@
   },
   "1.4.7": {
     "en": "Open household PIN management from Yale Digital Lock app settings."
+  },
+  "1.4.8": {
+    "en": "Name household PIN slots and find occupied and free slots in the redesigned manager."
   }
 }

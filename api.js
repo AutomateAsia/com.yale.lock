@@ -11,9 +11,8 @@ function proofDigest(proof) {
   return createHash('sha256').update(proof).digest('hex');
 }
 
-function validGrant(homey, proof, operation) {
+function validGrant(homey, proof, scope) {
   if (typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof)) return false;
-  const scope = operation === 'update' ? 'write' : 'read';
   // Homey's app-settings write scope is required to activate a proof. Only its digest is stored.
   const grant = homey.settings.get(GRANT_KEYS[scope]);
   if (typeof grant?.digest !== 'string' || !/^[0-9a-f]{64}$/.test(grant.digest)) return false;
@@ -22,13 +21,18 @@ function validGrant(homey, proof, operation) {
   return timingSafeEqual(Buffer.from(grant.digest, 'hex'), Buffer.from(proofDigest(proof), 'hex'));
 }
 
-async function slotResponse(operation, fallback) {
+async function slotResponse(device, slot, operation, fallback) {
+  let response;
   try {
-    return { status: await operation() };
+    response = { status: await operation() };
   } catch (error) {
-    if (error instanceof PinError) return { status: error.status, error: error.message };
-    return { status: 'unknown', error: fallback };
+    response = error instanceof PinError
+      ? { status: error.status, error: error.message }
+      : { status: 'unknown', error: fallback };
   }
+  const name = response.status === 'occupied' ? device.getHouseholdSlotName(slot) : '';
+  if (name) response.name = name;
+  return response;
 }
 
 module.exports = {
@@ -41,8 +45,9 @@ module.exports = {
 
   async manageHouseholdPins({ homey, body }) {
     const operation = body?.operation;
-    if (!validGrant(homey, body?.proof, operation)) return { error: 'Open Yale Digital Lock app settings with permission to manage apps and try again.' };
-    if (operation === 'update') homey.settings.unset(GRANT_KEYS.write);
+    const scope = operation === 'update' || operation === 'rename' ? 'write' : 'read';
+    if (!validGrant(homey, body?.proof, scope)) return { error: 'Open Yale Digital Lock app settings with permission to manage apps and try again.' };
+    if (scope === 'write') homey.settings.unset(GRANT_KEYS.write);
 
     const driver = homey.drivers.getDriver('YD01CON');
     await driver.ready();
@@ -51,14 +56,19 @@ module.exports = {
       return { device, id: handles.get(device) };
     });
 
-    if (operation === 'list') return { locks: locks.map(({ id, device }) => ({ id, name: device.getName() })) };
+    if (operation === 'list') return { locks: locks.map(({ id, device }) => ({
+      id, name: device.getName(), slotNames: device.getHouseholdSlotNames(),
+    })) };
     const match = locks.find(lock => lock.id === body.lock);
     if (!match) return { error: 'This Yale lock is no longer selected. Reopen app settings and choose it again.' };
 
     const { device } = match;
-    if (operation === 'status') return slotResponse(() => device.getHouseholdSlotStatus(body.slot), UNREADABLE_SLOT);
-    if (operation === 'update') return slotResponse(
-      () => device.updateHouseholdSlot(body.action, body.slot, body.pin),
+    const { slot } = body;
+    if (operation === 'status') return slotResponse(device, slot, () => device.getHouseholdSlotStatus(slot), UNREADABLE_SLOT);
+    if (operation === 'rename') return slotResponse(device, slot,
+      () => device.renameHouseholdSlot(slot, body.name), 'Homey could not save the name. Try again.');
+    if (operation === 'update') return slotResponse(device, slot,
+      () => device.updateHouseholdSlot(body.action, slot, body.pin, body.name),
       body.action === 'remove' ? UNVERIFIED_REMOVAL : UNVERIFIED_PIN,
     );
     if (operation === 'timed') {

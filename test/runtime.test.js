@@ -14,6 +14,8 @@ const { reports, outcomes } = require('./fixtures/upstream-alarm-events.json');
 const { UNVERIFIED_PIN } = require('../lib/user-code');
 
 class FakeHomeyDevice {
+  store = new Map();
+
   async setCapabilityValue(id, value) {
     assert.equal(id, 'locked');
     this.states.push(value);
@@ -29,7 +31,9 @@ class FakeHomeyDevice {
   getName() { return 'Yale Keyless'; }
   log(...data) { this.logs.push(data); }
   error(...data) { this.logs.push(data); }
-  setStoreValue(...data) { this.writes.push(data); }
+  getStoreValue(key) { return this.store.get(key); }
+  async setStoreValue(key, value) { this.writes.push([key, value]); this.store.set(key, value); }
+  async unsetStoreValue(key) { this.writes.push([key]); this.store.delete(key); }
   setSettings(...data) { this.writes.push(data); }
 }
 
@@ -168,7 +172,7 @@ async function pinManager(...devices) {
   const { locks } = await call('/household-pins', { operation: 'list', proof: read.proof });
   return async (operation, data, index = 0) => {
     let proof = read.proof;
-    if (operation === 'update') {
+    if (operation === 'update' || operation === 'rename') {
       const write = await call('/household-pins/session', { scope: 'write' });
       settings.set('householdPinWriteGrant', write.grant);
       proof = write.proof;
@@ -256,6 +260,8 @@ test('PIN API requires a fresh app-settings grant to write and consumes it befor
   const { locks } = await call('/household-pins', { operation: 'list', proof: read.proof });
   const change = { operation: 'update', lock: locks[0].id, action: 'add', slot: 9, pin: '007936' };
   assert.match((await call('/household-pins', { ...change, proof: read.proof })).error, /permission to manage apps/);
+  assert.match((await call('/household-pins', { ...change, operation: 'rename', name: 'Alex', proof: read.proof })).error,
+    /permission to manage apps/);
   const write = await call('/household-pins/session', { scope: 'write' });
   const request = { ...change, proof: write.proof };
   settings.set('householdPinWriteGrant', { ...write.grant, issuedAt: Date.now() - 300001 });
@@ -267,6 +273,44 @@ test('PIN API requires a fresh app-settings grant to write and consumes it befor
   assert.doesNotMatch(JSON.stringify([...settings.values()]), /007936/);
 });
 
+test('names are stored per device, survive app sessions, and can change without a PIN write', async () => {
+  const userCode = workingUserCode();
+  const setPin = userCode.USER_CODE_SET;
+  let pinWrites = 0;
+  userCode.USER_CODE_SET = async fields => { pinWrites += 1; await setPin(fields); };
+  const { device } = simulate('YD01CON', { userCode });
+  const other = simulate('YD01CON', { userCode: workingUserCode() }).device;
+  await Promise.all([device.onInit(), other.onInit()]);
+  const firstSession = await pinManager(device, other);
+  const result = await firstSession('rename', { slot: 1, name: '  Zoë  ' });
+  assert.deepEqual(result, { status: 'occupied', name: 'Zoë' });
+  assert.equal(pinWrites, 0);
+  assert.deepEqual(await firstSession('status', { slot: 1 }, 1), { status: 'occupied' });
+  assert.match((await firstSession('rename', { slot: 2, name: 'Guest' })).error, /occupied slot/);
+
+  const reopened = await pinManager(device);
+  assert.deepEqual(await reopened('status', { slot: 1 }), result);
+  assert.deepEqual(await reopened('update', { action: 'replace', slot: 1, pin: '004207' }), result);
+  assert.deepEqual(await reopened('update', { action: 'remove', slot: 1 }), { status: 'free' });
+  assert.equal(device.store.size, 0);
+  assert.equal(pinWrites, 2);
+  assert.doesNotMatch(JSON.stringify(device.writes), /004207|003501/);
+});
+
+test('the lock can confirm a PIN even if saving its name fails, and the name can be retried separately', async () => {
+  const { device } = simulate('YD01CON', { userCode: workingUserCode() });
+  await device.onInit();
+  const manage = await pinManager(device);
+  const setStoreValue = device.setStoreValue.bind(device);
+  device.setStoreValue = async () => { throw new Error('Storage unavailable'); };
+  const result = await manage('update', { action: 'add', slot: 2, pin: '001408', name: 'Guest' });
+  assert.equal(result.status, 'occupied');
+  assert.match(result.error, /lock confirmed the PIN/);
+  assert.deepEqual(await manage('status', { slot: 2 }), { status: 'occupied' });
+  device.setStoreValue = setStoreValue;
+  assert.deepEqual(await manage('rename', { slot: 2, name: 'Guest' }), { status: 'occupied', name: 'Guest' });
+});
+
 async function renderForm(call, confirm = async () => true, settings = new Map()) {
   class Element {
     attributes = {};
@@ -276,7 +320,8 @@ async function renderForm(call, confirm = async () => true, settings = new Map()
     textContent = '';
 
     setAttribute(name, value) { this.attributes[name] = value; }
-    append(child) { this.children.push(child); }
+    append(...children) { this.children.push(...children); }
+    focus() {}
     addEventListener(event, handler) { this.listeners[event] = handler; }
     fire(event) { return this.listeners[event]?.({ preventDefault() {} }); }
   }
@@ -285,9 +330,10 @@ async function renderForm(call, confirm = async () => true, settings = new Map()
   assert.match(html, /type="password"/);
   const ids = [...html.matchAll(/\bid="(yale-[^"]+)"/g)].map(match => match[1]);
   const elements = new Map(ids.map(id => [id, new Element()]));
-  const onHomeyReady = runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1] + '\nonHomeyReady;', {
+  const script = readFileSync(join(__dirname, '../settings/manager.js'), 'utf8');
+  const onHomeyReady = runInNewContext(script + '\nonHomeyReady;', {
     document: { getElementById: id => elements.get(id), createElement: () => new Element() },
-    window: new Element(),
+    window: Object.assign(new Element(), { matchMedia: () => ({ matches: false }) }),
   });
   await onHomeyReady({
     ready() {},
@@ -304,6 +350,7 @@ async function renderForm(call, confirm = async () => true, settings = new Map()
 test('the settings form lists all slot states and adds, replaces and removes from the selected slot', async () => {
   const { device } = simulate('YD01CON', { userCode: workingUserCode() });
   await device.onInit();
+  await device.renameHouseholdSlot(1, 'Family');
   const { call, settings } = appSettings([device]);
   const byRequest = [];
   const confirmations = [];
@@ -312,25 +359,40 @@ test('the settings form lists all slot states and adds, replaces and removes fro
       byRequest.push([request.action, request.slot, request.pin]);
       assert.equal(element('pin').value, '');
     }
+    if (request.operation === 'rename') assert.equal(request.pin, undefined);
     return call(path, request);
   }, async prompt => { confirmations.push(prompt); return true; }, settings);
 
   const buttons = element('slots').children;
   assert.equal(buttons.length, 20);
-  assert.equal(buttons[19].attributes['aria-label'], 'Slot 20, Unchecked');
+  assert.equal(buttons[0].attributes['aria-label'], 'Slot 1, Family, To check');
+  assert.equal(buttons[19].attributes['aria-label'], 'Slot 20, To check');
   await element('scan').fire('click');
   assert.equal(element('message').textContent, 'Checked 20 of 20 slots.');
-  assert.equal(buttons[0].attributes['aria-label'], 'Slot 1, Occupied');
+  assert.equal(buttons[0].attributes['aria-label'], 'Slot 1, Family, Occupied');
   assert.equal(buttons[6].attributes['aria-label'], 'Slot 7, Free');
+  assert.equal(element('occupied-count').textContent, '1');
+  assert.equal(element('free-count').textContent, '19');
+  element('filter-free').fire('click');
+  assert.equal(buttons[0].hidden, true);
+  assert.equal(buttons[6].hidden, false);
   buttons[6].fire('click');
   assert.equal(element('save').textContent, 'Add PIN');
   assert.equal(element('remove').hidden, true);
+  element('name').value = 'Alex';
   element('pin').value = '004207';
   await element('pin-form').fire('submit');
-  assert.equal(buttons[6].attributes['aria-label'], 'Slot 7, Occupied');
-  assert.equal(element('save').textContent, 'Replace PIN');
+  assert.equal(buttons[6].attributes['aria-label'], 'Slot 7, Alex, Occupied');
+  assert.equal(element('save').textContent, 'Save name');
+  assert.equal(element('pin-field').hidden, true);
+  element('name').value = 'Dog walker';
+  await element('pin-form').fire('submit');
+  assert.equal(buttons[6].attributes['aria-label'], 'Slot 7, Dog walker, Occupied');
+  element('replace').fire('click');
+  assert.equal(element('pin-field').hidden, false);
   element('pin').value = '006307';
   await element('pin-form').fire('submit');
+  assert.equal(buttons[6].attributes['aria-label'], 'Slot 7, Dog walker, Occupied');
   await element('remove').fire('click');
   assert.deepEqual(byRequest, [['add', 7, '004207'], ['replace', 7, '006307'], ['remove', 7, undefined]]);
   assert.deepEqual(confirmations, ['Replace the existing PIN in slot 7?', 'Remove the PIN in slot 7?']);
@@ -350,7 +412,7 @@ test('the settings form leaves unread slots disabled for edits and obeys a cance
   await element('scan').fire('click');
   const buttons = element('slots').children;
   assert.equal(buttons[1].attributes['aria-label'], 'Slot 2, Unknown');
-  assert.equal(buttons[2].attributes['aria-label'], 'Slot 3, Unchecked');
+  assert.equal(buttons[2].attributes['aria-label'], 'Slot 3, To check');
   assert.doesNotMatch(element('message').textContent, /004207/);
   buttons[1].fire('click');
   assert.equal(element('pin-form').hidden, true);

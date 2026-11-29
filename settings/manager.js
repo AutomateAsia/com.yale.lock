@@ -1,0 +1,409 @@
+'use strict';
+
+async function onHomeyReady(Homey) {
+  const get = id => document.getElementById('yale-' + id);
+  const lock = get('lock');
+  const scan = get('scan');
+  const list = get('slots');
+  const editor = get('editor');
+  const selection = get('selection');
+  const form = get('pin-form');
+  const name = get('name');
+  const pin = get('pin');
+  const check = get('check');
+  const save = get('save');
+  const replace = get('replace');
+  const remove = get('remove');
+  const cancel = get('cancel');
+  const back = get('back');
+  const message = get('message');
+  const feedback = get('feedback');
+  const timedCheck = get('timed-check');
+  const timedResult = get('timed-result');
+  const labels = { unchecked: 'To check', occupied: 'Occupied', free: 'Free', unknown: 'Unknown', unavailable: 'Unavailable' };
+  const rows = { unchecked: 'Check slot to see status', occupied: 'No name', free: 'Available for a new PIN', unknown: 'Check again', unavailable: 'Slot unavailable' };
+  const filters = ['all', 'occupied', 'free'];
+  const slots = new Map();
+  const namesByLock = new Map();
+  let selected = null;
+  let filter = 'all';
+  let replacing = false;
+  let busy = false;
+  let scanning = false;
+  let stopScan = false;
+  let readSession;
+
+  function api(path, body) {
+    return new Promise((resolve, reject) => {
+      Homey.api('POST', path, body, (error, result) => error ? reject(error) : resolve(result));
+    });
+  }
+
+  async function authorize(scope) {
+    const { proof, grant } = await api('/household-pins/session', { scope });
+    await new Promise((resolve, reject) => {
+      const key = scope === 'write' ? 'householdPinWriteGrant' : 'householdPinReadGrant';
+      Homey.set(key, grant, error => error ? reject(error) : resolve());
+    });
+    return { proof, issuedAt: Date.now() };
+  }
+
+  async function read(operation, data) {
+    if (!readSession || Date.now() - readSession.issuedAt >= 4 * 60 * 1000) readSession = await authorize('read');
+    const result = await api('/household-pins', { operation, lock: lock.value, proof: readSession.proof, ...data });
+    if (!result.status && !result.locks && !result.capabilities) readSession = undefined;
+    return result;
+  }
+
+  function confirm(message) {
+    return new Promise((resolve, reject) => {
+      Homey.confirm(message, (error, accepted) => error ? reject(error) : resolve(accepted));
+    });
+  }
+
+  function resetEditor() {
+    replacing = false;
+    pin.value = '';
+    name.value = slots.get(selected)?.name ?? '';
+  }
+
+  function resetSlots() {
+    const names = namesByLock.get(lock.value);
+    for (const [number, slot] of slots) {
+      slot.status = 'unchecked';
+      slot.name = names?.[number] ?? '';
+    }
+  }
+
+  function selectSlot(number) {
+    selected = number;
+    resetEditor();
+    feedback.textContent = '';
+    render();
+    if (window.matchMedia('(max-width: 719px)').matches) editor.scrollIntoView({ block: 'start' });
+    selection.focus({ preventScroll: true });
+  }
+
+  function span(className, text = '') {
+    const item = document.createElement('span');
+    item.className = className;
+    item.textContent = text;
+    return item;
+  }
+
+  for (let number = 1; number <= 20; number += 1) {
+    const button = document.createElement('button');
+    const title = span('slot-name');
+    const badge = span('slot-state');
+    button.type = 'button';
+    button.className = 'slot-row';
+    button.append(span('slot-number', String(number).padStart(2, '0')), title, badge);
+    list.append(button);
+    slots.set(number, { button, title, badge, status: 'unchecked', name: '' });
+    button.addEventListener('click', () => { if (!busy) selectSlot(number); });
+  }
+
+  function renderSlots() {
+    const counts = { occupied: 0, free: 0, unchecked: 0 };
+    let visible = 0;
+    for (const [number, slot] of slots) {
+      const { button, title, badge, status, name } = slot;
+      const countKey = status === 'occupied' || status === 'free' ? status : 'unchecked';
+      counts[countKey] += 1;
+      title.textContent = name || rows[status];
+      badge.textContent = labels[status];
+      badge.className = 'slot-state ' + status;
+      button.setAttribute('aria-label', `Slot ${number}, ${name ? name + ', ' : ''}${labels[status]}`);
+      button.setAttribute('aria-pressed', String(selected === number));
+      button.disabled = busy;
+      button.hidden = filter !== 'all' && status !== filter;
+      if (!button.hidden) visible += 1;
+    }
+    for (const [kind, count] of Object.entries(counts)) get(kind + '-count').textContent = String(count);
+    for (const kind of filters) {
+      const button = get('filter-' + kind);
+      button.setAttribute('aria-pressed', String(filter === kind));
+      button.disabled = busy;
+    }
+    const empty = get('empty');
+    empty.hidden = visible > 0;
+    if (visible === 0) {
+      empty.textContent = `No ${filter} slots found.` + (counts.unchecked ? ' Check remaining slots to see more.' : '');
+    }
+  }
+
+  function renderEditor() {
+    const slot = slots.get(selected);
+    const status = slot?.status;
+    const occupied = status === 'occupied';
+    const free = status === 'free';
+    const pinVisible = free || replacing;
+    editor.className = 'panel editor' + (slot ? ' selected' : '');
+    get('slot-number').hidden = !slot;
+    get('slot-number').textContent = slot ? `Slot ${selected} · ${labels[status]}` : '';
+    selection.textContent = occupied ? slot.name || 'Name this PIN'
+      : free ? 'Add a PIN' : slot ? 'Check this slot' : 'Manage a slot';
+    get('description').textContent = occupied
+      ? 'The name is saved in Homey for this slot.'
+      : free ? 'Give this PIN a name so you can find it later.'
+        : slot ? 'Read the slot from the lock to see the available actions.'
+          : 'Select a slot to check its status or make a change.';
+    get('name-label').textContent = pinVisible ? 'Name (optional)' : 'Name';
+    form.hidden = !occupied && !free;
+    get('pin-field').hidden = !pinVisible;
+    pin.required = pinVisible;
+    save.textContent = replacing ? 'Save replacement PIN' : free ? 'Add PIN' : 'Save name';
+    cancel.hidden = !replacing;
+    get('slot-actions').hidden = !slot || pinVisible;
+    replace.hidden = remove.hidden = !occupied;
+    back.hidden = !slot;
+    for (const control of [check, replace, remove, name, pin, save, cancel, back]) control.disabled = busy;
+  }
+
+  function render() {
+    renderSlots();
+    renderEditor();
+    scan.textContent = scanning ? 'Stop checking' : 'Check all slots';
+    scan.disabled = busy && (!scanning || stopScan);
+    lock.disabled = timedCheck.disabled = busy;
+  }
+
+  function showState(number, result) {
+    const slot = slots.get(number);
+    slot.status = Object.hasOwn(labels, result.status) ? result.status : 'unknown';
+    if (slot.status === 'occupied' || slot.status === 'free' || slot.status === 'unavailable') {
+      slot.name = slot.status === 'occupied' && typeof result.name === 'string' ? result.name : '';
+      namesByLock.get(lock.value)[number] = slot.name;
+    }
+    if (number === selected) resetEditor();
+    render();
+  }
+
+  async function readStatus(slot) {
+    try {
+      const result = await read('status', { slot });
+      showState(slot, result);
+      return result.error;
+    } catch {
+      showState(slot, {});
+      return 'Homey could not read the slot. Check the lock and try again.';
+    }
+  }
+
+  for (const kind of filters) {
+    get('filter-' + kind).addEventListener('click', () => {
+      if (busy) return;
+      filter = kind;
+      render();
+    });
+  }
+
+  back.addEventListener('click', () => {
+    const button = slots.get(selected).button;
+    selected = null;
+    resetEditor();
+    feedback.textContent = '';
+    render();
+    if (button.hidden) get('filter-' + filter).focus();
+    else button.focus();
+  });
+
+  scan.addEventListener('click', async () => {
+    if (scanning) {
+      stopScan = true;
+      message.textContent = 'Finishing the current slot check.';
+      render();
+      return;
+    }
+    if (busy) return;
+    busy = scanning = true;
+    stopScan = false;
+    feedback.textContent = '';
+    pin.value = '';
+    resetSlots();
+    filter = 'all';
+    resetEditor();
+    render();
+
+    let checked = 0;
+    let error;
+    try {
+      for (const slot of slots.keys()) {
+        if (stopScan) break;
+        message.textContent = `Checking slot ${slot} of 20…`;
+        error = await readStatus(slot);
+        if (error) break;
+        checked += 1;
+      }
+      message.textContent = (error ? error + ' ' : '') + `Checked ${checked} of 20 slots.`;
+    } finally {
+      busy = scanning = false;
+      render();
+    }
+  });
+
+  check.addEventListener('click', async () => {
+    if (busy || selected === null) return;
+    busy = true;
+    feedback.textContent = `Checking slot ${selected}…`;
+    render();
+    try {
+      const error = await readStatus(selected);
+      feedback.textContent = error || `The lock reports this slot is ${labels[slots.get(selected).status].toLowerCase()}.`;
+    } finally {
+      busy = false;
+      render();
+    }
+  });
+
+  replace.addEventListener('click', () => {
+    replacing = true;
+    feedback.textContent = '';
+    render();
+    pin.focus();
+  });
+
+  cancel.addEventListener('click', () => {
+    resetEditor();
+    feedback.textContent = '';
+    render();
+    replace.focus();
+  });
+
+  async function changeSlot(action) {
+    const slot = selected;
+    const renaming = action === 'rename';
+    const targetStatus = action === 'remove' ? 'free' : 'occupied';
+    const request = { operation: renaming ? 'rename' : 'update', slot };
+    let focusAfter = selection;
+    if (!renaming) request.action = action;
+    if (action !== 'remove') request.name = name.value.trim();
+    if (action === 'add' || action === 'replace') request.pin = pin.value;
+    pin.value = '';
+    busy = true;
+    render();
+
+    try {
+      if (action === 'remove' && !await confirm(`Remove the PIN in slot ${slot}?`)) return;
+      if (action === 'replace' && !await confirm(`Replace the existing PIN in slot ${slot}?`)) {
+        focusAfter = pin;
+        return;
+      }
+      feedback.textContent = renaming ? 'Saving name…' : `Waiting for the lock to confirm slot ${slot}…`;
+      const { proof } = await authorize('write');
+      const result = await api('/household-pins', { lock: lock.value, proof, ...request });
+      if (!result.error && result.status !== targetStatus) throw new Error();
+      if (filter !== 'all' && filter !== result.status) filter = 'all';
+      showState(slot, result);
+      if (result.error) {
+        if (result.status === 'occupied' && request.name) name.value = request.name;
+        feedback.textContent = result.error;
+      } else if (renaming) {
+        feedback.textContent = request.name ? 'Name saved.' : 'Name cleared.';
+      } else if (action === 'remove') {
+        feedback.textContent = 'The lock reports this slot is free. Test the old PIN with the door open.';
+      } else {
+        feedback.textContent = 'The lock confirmed the PIN. Test it at the keypad with the door open.';
+      }
+    } catch {
+      if (!renaming) showState(slot, {});
+      feedback.textContent = renaming
+        ? 'Homey could not verify that the name was saved. Check the slot and try again.'
+        : 'Homey could not verify the change. Check the slot and test at the keypad with the door open.';
+    } finally {
+      delete request.pin;
+      busy = false;
+      render();
+      focusAfter.focus({ preventScroll: true });
+    }
+  }
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (busy) return;
+    const status = slots.get(selected)?.status;
+    if (status === 'free') return changeSlot('add');
+    if (status === 'occupied') return changeSlot(replacing ? 'replace' : 'rename');
+  });
+
+  remove.addEventListener('click', () => {
+    if (!busy && slots.get(selected)?.status === 'occupied') return changeSlot('remove');
+  });
+
+  timedCheck.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true;
+    pin.value = '';
+    timedResult.textContent = 'Reading the lock’s schedule capabilities and clock…';
+    render();
+    try {
+      const result = await read('timed');
+      if (result.error) {
+        timedResult.textContent = result.error;
+        return;
+      }
+      const statusLabels = { 'not-exposed': 'Unavailable through this Homey driver', unreadable: 'No readable reply' };
+      const lines = [`Z-Wave fingerprint ${result.fingerprint ?? 'Unknown'}`];
+      if (result.capabilities.state === 'reported') {
+        const labels = { weekday: 'Weekday', yearDay: 'Date range', dailyRepeating: 'Daily repeating' };
+        for (const [kind, label] of Object.entries(labels)) {
+          const count = result.capabilities.value[kind];
+          const commands = result.readWrite[kind] ? 'read and write commands exposed' : 'read or write command unavailable';
+          lines.push(`${label} — ${count ?? 'unreported'} slots per PIN, ${commands}`);
+        }
+        lines.push(`Enable schedule command ${result.enableCommand ? 'exposed' : 'unavailable'}`);
+      } else {
+        lines.push(`Schedule capabilities — ${statusLabels[result.capabilities.state]}`);
+      }
+      lines.push(`Lock clock — ${result.lockClock.value ?? statusLabels[result.lockClock.state]}`);
+      timedResult.textContent = lines.join('\n');
+    } catch {
+      timedResult.textContent = 'Homey could not check timed access. Try again with the lock reachable.';
+    } finally {
+      busy = false;
+      render();
+    }
+  });
+
+  lock.addEventListener('change', () => {
+    selected = null;
+    resetSlots();
+    filter = 'all';
+    resetEditor();
+    message.textContent = 'Check the lock to see which slots are in use.';
+    feedback.textContent = timedResult.textContent = '';
+    render();
+  });
+
+  window.addEventListener('pagehide', () => { stopScan = true; });
+  render();
+  Homey.ready();
+  const connection = get('connection');
+  connection.textContent = 'Finding your paired Yale locks…';
+  try {
+    const result = await read('list');
+    if (result.error) {
+      connection.textContent = result.error;
+      return;
+    }
+    for (const entry of result.locks) {
+      namesByLock.set(entry.id, { ...entry.slotNames });
+      const option = document.createElement('option');
+      option.value = entry.id;
+      option.textContent = entry.name;
+      lock.append(option);
+    }
+    if (!result.locks.length) {
+      connection.textContent = 'Pair a Yale YD-01-CON to manage its household PINs.';
+      return;
+    }
+    lock.value = result.locks[0].id;
+    resetSlots();
+    render();
+    get('lock-picker').hidden = result.locks.length === 1;
+    connection.textContent = result.locks.length === 1 ? result.locks[0].name : '';
+    get('controls').hidden = editor.hidden = false;
+  } catch {
+    connection.textContent = 'Homey could not open PIN management. Open app settings with an account that can manage apps and try again.';
+  }
+}
