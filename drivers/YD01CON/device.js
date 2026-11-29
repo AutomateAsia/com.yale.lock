@@ -1,9 +1,10 @@
 'use strict';
 
 const YaleLockDevice = require('../../lib/yale-lock-device');
-const { PinError, PIN_VERIFICATION_REQUIRED, UNVERIFIED_PIN, getSlotStatus, updateSlot, validatePin, verifyOccupiedPin } = require('../../lib/user-code');
+const { PinError, PIN_VERIFICATION_REQUIRED, UNVERIFIED_PIN, compareOccupiedPin, getSlotStatus,
+  updateSlot, validatePin, verifyOccupiedPin } = require('../../lib/user-code');
 const { canSyncClock, diagnoseSchedules, syncClock, verifyClock } = require('../../lib/schedule-diagnostic');
-const { PILOT_SLOT, matchesSchedule, readPilotSchedule, writePilotSchedule } = require('../../lib/daily-schedule');
+const { PILOT_SLOT, matchesSchedule, readPilotSchedule, readUserSchedule, writePilotSchedule } = require('../../lib/daily-schedule');
 
 const AUTO_SYNC_KEY = 'automaticClockSync';
 const CLOCK_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
@@ -28,6 +29,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
   #lastClockCheck;
   #pilotPin;
   #pilotTimer;
+  #nextPinComparison = 0;
 
   async onInit() {
     await super.onInit();
@@ -46,6 +48,18 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
 
   async getHouseholdSlotStatus(slot) {
     return this.#useNode(node => getSlotStatus(node?.CommandClass.COMMAND_CLASS_USER_CODE, slot));
+  }
+
+  async compareHouseholdPin(slot, pin) {
+    return this.#useNode(node => {
+      if (Date.now() < this.#nextPinComparison) throw new PinError('Wait a minute before checking another PIN.');
+      this.#nextPinComparison = Date.now() + MINUTE;
+      return compareOccupiedPin(node?.CommandClass.COMMAND_CLASS_USER_CODE, slot, pin);
+    });
+  }
+
+  async getHouseholdSchedule(slot) {
+    return this.#useNode(async node => ({ schedule: canSyncClock(node) ? await readUserSchedule(node, slot) : { state: 'not-exposed' } }));
   }
 
   getHouseholdSlotName(slot) {

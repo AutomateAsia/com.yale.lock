@@ -1,6 +1,6 @@
 # Yale Digital Lock household PINs
 
-Development build 1.4.15 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
+Development build 1.4.16 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
 
 **Validation status.** A Homey Pro accepted a same-ID update from 1.4.7 to 1.4.8 and retained its paired YD-01-CON and saved Flow definitions. Version 1.4.9 adds automated tests for uncertain lock reports, delayed startup replies and independent PIN settings sessions. Confirm real PIN writes at the keypad with the door open.
 
@@ -13,6 +13,8 @@ The fork preserves the ten complete public driver definitions, including `locked
 The manager queries slots 1–20 and shows **Free**, **Occupied**, **Unavailable**, **Unknown**, or **To check**. Each edit first reads the live status. Add requires Free, and Replace and Remove require Occupied. Add and Replace accept 4–10 digits and verify the exact PIN, including leading zeros. Remove clears one slot and requires a Free report for that slot. The app does not log, store or display existing PINs. Keep Z-Wave frame logging off during tests that involve real PINs. Use the securely paired Yale driver. [Homey Z-Wave SDK](https://apps.developer.homey.app/wireless/z-wave) · [Yale Keyless Connected manual](https://yalehome.co.uk/media/wysiwyg/Keyless-manual-2020-1.pdf)
 
 Saved names appear when **Household access** opens. Use **Check all slots** to refresh occupancy and **Occupied** or **Free** to filter the list. Name a PIN as you add it, or select an occupied slot to **Save name** without changing the PIN. An empty name clears the label. Homey stores the name against the paired lock and slot number. If you reassign a slot directly at the keypad, update its label in Homey too.
+
+If the keypad rejects a PIN, select its occupied slot and tap **Verify saved PIN**. Enter the digits privately in Homey. The app compares the lock’s live report and displays the outcome. **Check schedule** reads the same slot’s daily entry. Neither check writes to the lock. Keypad acceptance still requires an open-door physical check.
 
 The view uses authenticated Homey app routes and independent short-lived approvals activated through Homey’s app-settings write permission. Each PIN update or rename consumes its own approval. App settings store a temporary approval marker unrelated to any PIN. Use Homey as an Owner or Manager. [Homey app API authentication](https://apps.developer.homey.app/advanced/web-api) · [Homey user roles](https://support.homey.app/hc/en-us/articles/360012615814-Add-and-manage-user-accounts-on-Homey)
 

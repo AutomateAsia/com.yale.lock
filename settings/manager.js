@@ -11,6 +11,8 @@ async function onHomeyReady(Homey) {
   const name = get('name');
   const pin = get('pin');
   const check = get('check');
+  const verify = get('verify');
+  const slotSchedule = get('slot-schedule');
   const save = get('save');
   const replace = get('replace');
   const remove = get('remove');
@@ -39,6 +41,7 @@ async function onHomeyReady(Homey) {
   let selected = null;
   let filter = 'all';
   let replacing = false;
+  let verifying = false;
   let busy = false;
   let scanning = false;
   let stopScan = false;
@@ -78,6 +81,7 @@ async function onHomeyReady(Homey) {
 
   function resetEditor() {
     replacing = false;
+    verifying = false;
     pin.value = '';
     name.value = nameDraftsByLock.get(lock.value)?.get(selected) ?? slots.get(selected)?.name ?? '';
   }
@@ -152,27 +156,30 @@ async function onHomeyReady(Homey) {
     const status = slot?.status;
     const occupied = status === 'occupied';
     const free = status === 'free';
-    const pinVisible = free || replacing;
+    const pinVisible = free || replacing || verifying;
     editor.className = 'panel editor' + (slot ? ' selected' : '');
     get('slot-number').hidden = !slot;
     get('slot-number').textContent = slot ? `Slot ${selected} · ${labels[status]}` : '';
     selection.textContent = occupied ? slot.name || 'Name this PIN'
       : free ? 'Add a PIN' : slot ? 'Check this slot' : 'Manage a slot';
-    get('description').textContent = occupied
+    get('description').textContent = verifying ? 'Compare the PIN you enter with the code the lock reports.' : occupied
       ? 'The name is saved in Homey for this slot.'
       : free ? 'Give this PIN a name so you can find it later.'
         : slot ? 'Read the slot from the lock to see the available actions.'
           : 'Select a slot to check its status or make a change.';
     get('name-label').textContent = pinVisible ? 'Name (optional)' : 'Name';
+    get('name-field').hidden = verifying;
     form.hidden = !occupied && !free;
     get('pin-field').hidden = !pinVisible;
+    get('pin-label').textContent = verifying ? 'PIN to check' : 'New PIN';
+    get('pin-hint').textContent = verifying ? 'Enter the 4–10 digits you used at the keypad.' : '4–10 digits. Test at the keypad with the door open.';
     pin.required = pinVisible;
-    save.textContent = replacing ? 'Save replacement PIN' : free ? 'Add PIN' : 'Save name';
-    cancel.hidden = !replacing;
+    save.textContent = verifying ? 'Check PIN' : replacing ? 'Save replacement PIN' : free ? 'Add PIN' : 'Save name';
+    cancel.hidden = !replacing && !verifying;
     get('slot-actions').hidden = !slot || pinVisible;
-    replace.hidden = remove.hidden = !occupied;
+    verify.hidden = slotSchedule.hidden = replace.hidden = remove.hidden = !occupied;
     back.hidden = !slot;
-    for (const control of [check, replace, remove, name, pin, save, cancel, back]) control.disabled = busy;
+    for (const control of [check, verify, slotSchedule, replace, remove, name, pin, save, cancel, back]) control.disabled = busy;
   }
 
   function render() {
@@ -323,16 +330,67 @@ async function onHomeyReady(Homey) {
     pin.focus();
   });
 
+  verify.addEventListener('click', () => {
+    verifying = true;
+    feedback.textContent = '';
+    render();
+    pin.focus();
+  });
+
+  slotSchedule.addEventListener('click', async () => {
+    if (busy || selected === null) return;
+    busy = true;
+    feedback.textContent = `Checking the schedule for slot ${selected}…`;
+    render();
+    try {
+      const result = await read('slot-schedule', { slot: selected });
+      if (result.error) feedback.textContent = result.error;
+      else if (result.schedule?.state === 'empty') feedback.textContent = `The lock reports no daily schedule entry for slot ${selected}.`;
+      else if (result.schedule?.state === 'configured') feedback.textContent = `The lock reports a daily schedule entry for slot ${selected}.`;
+      else feedback.textContent = `Homey could not verify the schedule for slot ${selected}.`;
+    } catch {
+      feedback.textContent = `Homey could not verify the schedule for slot ${selected}.`;
+    } finally {
+      busy = false;
+      render();
+    }
+  });
+
   cancel.addEventListener('click', () => {
+    const focus = verifying ? verify : replace;
     resetEditor();
     feedback.textContent = '';
     render();
-    replace.focus();
+    focus.focus();
   });
 
   async function writeSlot(request) {
     const { proof } = await authorize('write');
     return api('/household-pins', { lock: lock.value, proof, ...request });
+  }
+
+  async function comparePin() {
+    const request = { operation: 'compare-pin', slot: selected, pin: pin.value };
+    pin.value = '';
+    busy = true;
+    feedback.textContent = 'Checking the PIN against the lock…';
+    render();
+    try {
+      const result = await writeSlot(request);
+      if (result.error) feedback.textContent = result.error;
+      else if (result.comparison === 'matches') feedback.textContent = `The entered PIN matches the code stored in slot ${selected}.`;
+      else if (result.comparison === 'different') feedback.textContent = `The code stored in slot ${selected} differs from the PIN you entered.`;
+      else if (result.status === 'free') feedback.textContent = `The lock reports that slot ${selected} is free.`;
+      else feedback.textContent = 'Homey could not verify the PIN from the lock’s report.';
+    } catch {
+      feedback.textContent = 'Homey could not verify the PIN. Check the lock’s connection and try again.';
+    } finally {
+      delete request.pin;
+      resetEditor();
+      busy = false;
+      render();
+      verify.focus();
+    }
   }
 
   async function changeSlot(action) {
@@ -395,6 +453,7 @@ async function onHomeyReady(Homey) {
     if (busy) return;
     const status = slots.get(selected)?.status;
     if (status === 'free') return changeSlot('add');
+    if (status === 'occupied' && verifying) return comparePin();
     if (status === 'occupied') return changeSlot(replacing ? 'replace' : 'rename');
   });
 

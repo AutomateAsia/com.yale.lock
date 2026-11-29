@@ -306,6 +306,8 @@ test('PIN API requires a fresh app-settings grant to write and consumes it befor
     'pin-session-expired');
   assert.equal((await call('/household-pins', { ...change, operation: 'verify-pin-name', name: 'Alex', proof: read.proof })).code,
     'pin-session-expired');
+  assert.equal((await call('/household-pins', { ...change, operation: 'compare-pin', proof: read.proof })).code,
+    'pin-session-expired');
   assert.equal((await call('/household-pins', { operation: 'sync-clock', lock: change.lock, proof: read.proof })).code,
     'pin-session-expired');
   assert.equal((await call('/household-pins', { operation: 'set-clock-maintenance', lock: change.lock, enabled: true, proof: read.proof })).code,
@@ -423,6 +425,26 @@ async function renderForm(call, confirm = async () => true, settings = new Map()
   });
   return id => elements.get('yale-' + id);
 }
+
+test('the settings form verifies an existing PIN privately and leaves the slot unchanged', async () => {
+  const userCode = workingUserCode();
+  userCode.USER_CODE_SET = () => assert.fail('Checking must not write a PIN');
+  const { device } = simulate('YD01CON', { userCode });
+  await device.onInit();
+  const { call, settings } = appSettings([device]);
+  const element = await renderForm(call, undefined, settings);
+  element('slots').children[0].fire('click');
+  await element('check').fire('click');
+  element('verify').fire('click');
+  assert.equal(element('name-field').hidden, true);
+  element('pin').value = '003501';
+  await element('pin-form').fire('submit');
+  assert.match(element('feedback').textContent, /matches the code stored in slot 1/);
+  assert.equal(element('pin').value, '');
+  assert.deepEqual(device.writes, []);
+  assert.deepEqual(device.logs, []);
+  await assert.rejects(device.compareHouseholdPin(1, '003501'), /Wait a minute/);
+});
 
 test('the settings form lists all slot states and adds, replaces and removes from the selected slot', async () => {
   const { device } = simulate('YD01CON', { userCode: workingUserCode() });

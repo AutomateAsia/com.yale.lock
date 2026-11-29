@@ -4,6 +4,18 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const { diagnoseSchedules, syncClock } = require('../lib/schedule-diagnostic');
+const { readUserSchedule } = require('../lib/daily-schedule');
+
+test('reads the schedule for the requested household slot only', async () => {
+  const schedule = Object.assign(new EventEmitter(), {
+    async SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET(fields) {
+      assert.deepEqual(fields, { 'User Identifier': 1, 'Schedule Slot ID': 1 });
+      return { ...fields, 'Week Day Bitmask': 0 };
+    },
+  });
+  assert.deepEqual(await readUserSchedule(nodeWith(schedule), 1, 10), { state: 'empty' });
+  assert.deepEqual(await readUserSchedule(nodeWith(schedule), 0, 10), { state: 'not-exposed' });
+});
 
 test('pilot schedule reads only slot 20 and checks the returned schedule identifiers', async () => {
   const schedule = Object.assign(new EventEmitter(), {

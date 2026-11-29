@@ -30,7 +30,7 @@ module.exports = {
 
   async manageHouseholdPins({ homey, body }) {
     const operation = body?.operation;
-    const scope = ['update', 'rename', 'verify-pin-name', 'sync-clock', 'set-clock-maintenance', 'pilot-start', 'pilot-end'].includes(operation) ? 'write' : 'read';
+    const scope = ['update', 'rename', 'verify-pin-name', 'compare-pin', 'sync-clock', 'set-clock-maintenance', 'pilot-start', 'pilot-end'].includes(operation) ? 'write' : 'read';
     if (!claimGrant(homey.settings, body?.proof, scope)) {
       return { code: 'pin-session-expired', error: 'This PIN session is no longer valid. Try again from Yale Digital Lock app settings.' };
     }
@@ -50,6 +50,13 @@ module.exports = {
 
     const { device } = match;
     const { slot } = body;
+    if (operation === 'compare-pin' || operation === 'slot-schedule') {
+      try {
+        return operation === 'compare-pin' ? await device.compareHouseholdPin(slot, body.pin) : await device.getHouseholdSchedule(slot);
+      } catch (error) {
+        return { error: error instanceof PinError ? error.message : 'Homey could not check this slot.' };
+      }
+    }
     if (['pilot-status', 'pilot-start', 'pilot-end'].includes(operation)) {
       try {
         if (operation === 'pilot-start') return await device.startTimedPinPilot(body.pin);

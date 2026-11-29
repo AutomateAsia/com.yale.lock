@@ -3,9 +3,17 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
-const { getSlotStatus, updateSlot, UNVERIFIED_PIN, UNVERIFIED_REMOVAL, UNREADABLE_SLOT } = require('../lib/user-code');
+const { compareOccupiedPin, getSlotStatus, updateSlot, UNVERIFIED_PIN, UNVERIFIED_REMOVAL, UNREADABLE_SLOT } = require('../lib/user-code');
 
 const PIN = '004207';
+
+test('compares a supplied PIN with live read-back without returning digits or writing', async () => {
+  const compare = code => compareOccupiedPin(lock(async () => report(1, 'Occupied', code),
+    () => assert.fail('Must not write')), 1, PIN, 10);
+  assert.deepEqual(await compare(Buffer.from(PIN)), { status: 'occupied', comparison: 'matches' });
+  assert.deepEqual(await compare('704207'), { status: 'occupied', comparison: 'different' });
+  assert.deepEqual(await compare('******'), { status: 'occupied', comparison: 'unverified' });
+});
 
 function report(slot, status, code) {
   return { 'User Identifier': slot, 'User ID Status': status, USER_CODE: code };

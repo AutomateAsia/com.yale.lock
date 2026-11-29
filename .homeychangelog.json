@@ -37,5 +37,8 @@
   },
   "1.4.15": {
     "en": "Offer a supervised timed PIN test and verified cleanup in free slot 20."
+  },
+  "1.4.16": {
+    "en": "Verify an entered PIN and check the selected slot’s daily schedule without changing either."
   }
 }
