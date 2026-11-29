@@ -40,18 +40,21 @@ async function onHomeyReady(Homey) {
   }
 
   async function authorize(scope) {
-    const { proof, grant } = await api('/household-pins/session', { scope });
+    const { proof, settingKey, grant } = await api('/household-pins/session', { scope });
     await new Promise((resolve, reject) => {
-      const key = scope === 'write' ? 'householdPinWriteGrant' : 'householdPinReadGrant';
-      Homey.set(key, grant, error => error ? reject(error) : resolve());
+      Homey.set(settingKey, grant, error => error ? reject(error) : resolve());
     });
     return { proof, issuedAt: Date.now() };
   }
 
   async function read(operation, data) {
     if (!readSession || Date.now() - readSession.issuedAt >= 4 * 60 * 1000) readSession = await authorize('read');
-    const result = await api('/household-pins', { operation, lock: lock.value, proof: readSession.proof, ...data });
-    if (!result.status && !result.locks && !result.capabilities) readSession = undefined;
+    const request = { operation, lock: lock.value, ...data };
+    const result = await api('/household-pins', { ...request, proof: readSession.proof });
+    if (result.code === 'pin-session-expired') {
+      readSession = await authorize('read');
+      return api('/household-pins', { ...request, proof: readSession.proof });
+    }
     return result;
   }
 

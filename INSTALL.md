@@ -1,8 +1,8 @@
 # Yale Digital Lock household PINs
 
-Development build 1.4.8 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
+Development build 1.4.9 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
 
-**Validation status.** A Homey Pro accepted a same-ID update from 1.4.7 to 1.4.8 and retained its paired YD-01-CON and saved Flow definitions. Homey Web opened the redesigned manager and successfully read a live slot. Naming and PIN writes were tested with simulated data. Confirm real PIN writes at the keypad with the door open. Rollback acceptance varies by firmware and has yet to be verified here.
+**Validation status.** A Homey Pro accepted a same-ID update from 1.4.7 to 1.4.8 and retained its paired YD-01-CON and saved Flow definitions. Version 1.4.9 adds automated tests for uncertain lock reports, delayed startup replies and independent PIN settings sessions. Confirm real PIN writes at the keypad with the door open.
 
 ## What the fork preserves
 
@@ -14,7 +14,7 @@ The manager queries slots 1–20 and shows **Free**, **Occupied**, **Unavailable
 
 Saved names appear when **Household access** opens. Use **Check all slots** to refresh occupancy and **Occupied** or **Free** to filter the list. Name a PIN as you add it, or select an occupied slot to **Save name** without changing the PIN. An empty name clears the label. Homey stores the name against the paired lock and slot number. If you reassign a slot directly at the keypad, update its label in Homey too.
 
-The view uses authenticated Homey app routes and requires a short-lived grant activated through Homey’s app-settings write permission. Each PIN update consumes its own grant. App settings hold only a temporary grant verifier unrelated to any PIN. Use Homey as an Owner or Manager. A direct request with an unapproved grant was rejected on the live hub. The live form was checked using an Owner session. [Homey app API authentication](https://apps.developer.homey.app/advanced/web-api) · [Homey user roles](https://support.homey.app/hc/en-us/articles/360012615814-Add-and-manage-user-accounts-on-Homey)
+The view uses authenticated Homey app routes and independent short-lived approvals activated through Homey’s app-settings write permission. Each PIN update or rename consumes its own approval. App settings store a temporary approval marker unrelated to any PIN. Use Homey as an Owner or Manager. [Homey app API authentication](https://apps.developer.homey.app/advanced/web-api) · [Homey user roles](https://support.homey.app/hc/en-us/articles/360012615814-Add-and-manage-user-accounts-on-Homey)
 
 ## Build and validate on your computer
 
@@ -26,19 +26,20 @@ npm install --global homey@4.6.3
 homey --version
 npm ci
 homey app build
-homey app validate --level debug
+homey app validate --level publish
 npm test
+node scripts/package-fingerprint.js
 ```
 
-Homey CLI 4.6.3 passed build and debug validation. The validator warned about the two upstream alarm cards’ missing `titleFormatted` metadata. All 37 tests passed with the built manifest present. They cover the ten driver and twelve Flow contracts, app settings grants, name storage and renaming, PIN changes, exact read-back and the read-only schedule and clock check. [Homey CLI reference](https://apps.developer.homey.app/the-basics/getting-started/homey-cli)
+Homey CLI 4.6.3 passed build and publish validation. The validator warns about the two upstream alarm cards’ missing `titleFormatted` metadata. All 41 tests passed with the built manifest present. GitHub CI runs the same checks and records the staged package fingerprint. [Homey CLI reference](https://apps.developer.homey.app/the-basics/getting-started/homey-cli)
 
 ## Before updating an existing Yale device
 
-The CLI uses `clean: false` by default. Homey uses the existing app and driver IDs for device and Flow bindings. The CLI source has no client-side Store-version check in this path. This supports attempting a same-ID in-place update. Firmware can still enforce install rules, and Store 1.4.3 can differ from the public source. Returning from 1.4.8 to an earlier build would be a downgrade. Downgrade acceptance is unverified. [Homey CLI install options](https://apps.developer.homey.app/the-basics/getting-started/homey-cli#install-a-homey-app) · [Athom CLI source](https://github.com/athombv/node-homey)
+The CLI uses `clean: false` by default. Homey uses the existing app and driver IDs for device and Flow bindings. The CLI source has no client-side Store-version check in this path. Firmware can still enforce install rules, and Store 1.4.3 can differ from the public source. Homey’s Store update path uses higher version numbers for recovery builds. Acceptance of an in-place DevKit downgrade remains unverified. [Homey CLI install options](https://apps.developer.homey.app/the-basics/getting-started/homey-cli#install-a-homey-app) · [Athom’s app update guidance](https://apps.developer.homey.app/app-store/updates)
 
 1. Confirm the selected Homey, installed Yale app version, original device UUID, driver ID, Z-Wave node ID and secure status. In Homey Developer Tools, use **Devices** and **Z-Wave** for the read-only baseline. Save the existing standard and Advanced Flow IDs and their Yale card bindings, including the `userid` tag in any action or condition that uses it.
 2. Make a current Homey Pro backup while the installed Yale app and its pairing are still working. Athom documents coverage for devices, Flows and the Z-Wave network. Apps installed through developer tools are excluded from backup. A full restore affects the hub and uses the backup’s timestamp. [Athom backup contents](https://support.homey.app/hc/en-us/articles/12402204219164-Back-up-and-restore-Homey-Pro)
-3. Keep a copy of the preceding build. For a rollback rehearsal on a spare Homey, use a Yale test pairing and representative Flows to verify 1.4.7 → 1.4.8 → 1.4.7 in place.
+3. Keep a copy of the preceding build. For a recovery rehearsal, prepare the known-good code with a higher version and the same app and driver IDs. Verify both installs on a spare Homey with a Yale test pairing and representative Flows.
 
 To capture only the matching Flow definitions locally, use `jq` with the original Homey device UUID. Run once with `phase=before` and again with `phase=after` following the update. Keep the files private.
 
@@ -66,7 +67,7 @@ homey app install
 homey api raw --path /api/manager/apps/app/com.yale.lock
 ```
 
-Confirm the CLI success message, app version **1.4.8**, and enabled/running state. Check the same Yale tile, device UUID, `YD01CON` driver, node ID and paired security. Open the existing Flows and verify the same device, card and token bindings. With the door open, exercise normal lock/unlock, using both Homey and a known working keypad PIN, and confirm the tile updates and the relevant existing Flows still work. Use a harmless test Flow to observe `userid` if the existing Flows have other effects. Stop before entering any new PIN if a card, the tile or secure communication is missing. [Homey CLI install options](https://apps.developer.homey.app/the-basics/getting-started/homey-cli#install-a-homey-app) · [Homey Z-Wave security](https://support.homey.app/hc/en-us/articles/22063257283100-Z-Wave-security-in-Homey)
+Confirm the CLI success message, app version **1.4.9**, and enabled/running state. Check the same Yale tile, device UUID, `YD01CON` driver, node ID and paired security. Open the existing Flows and verify the same device, card and token bindings. With the door open, exercise normal lock/unlock, using both Homey and a known working keypad PIN, and confirm the tile updates and the relevant existing Flows still work. Use a harmless test Flow to observe `userid` if the existing Flows have other effects. Stop before entering any new PIN if a card, the tile or secure communication is missing. [Homey CLI install options](https://apps.developer.homey.app/the-basics/getting-started/homey-cli#install-a-homey-app) · [Homey Z-Wave security](https://support.homey.app/hc/en-us/articles/22063257283100-Z-Wave-security-in-Homey)
 
 If no Yale device exists and the lock is still on SmartThings, use a working master PIN and the Yale module guide. With the door open, start exclusion on SmartThings, or use **Remove Any Node** in Homey Developer Tools if the old hub is unavailable, then enter `master PIN # → 4 # → 3 #` at the lock. Once the lock is unpaired, or if it was already unpaired, start Homey’s Yale Digital Lock **YD-01-CON Smart Living** inclusion, then enter `master PIN # → 4 # → 1 #`. If Homey asks for an S2 PIN, enter the digits from the module’s DSK label locally. Check secure inclusion and the Yale driver before trying the PIN form. If you already recovered the master PIN, use it. If it is still lost, check the reset instructions for your lock revision before moving it. A lock factory reset erases household PINs, cards, tags and fobs. [Yale Z-Wave Module 2 guide, Keyless Connected section](https://yalehome.co.uk/media/wysiwyg/Z-wave-module-manual.pdf) · [Yale Keyless support](https://yalehome.co.uk/support/product-support/keyless/)
 

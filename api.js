@@ -1,25 +1,10 @@
 'use strict';
 
-const { createHash, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const { PinError, UNVERIFIED_PIN, UNVERIFIED_REMOVAL, UNREADABLE_SLOT } = require('./lib/user-code');
+const { issueGrant, claimGrant } = require('./lib/pin-sessions');
 
-const GRANT_KEYS = { read: 'householdPinReadGrant', write: 'householdPinWriteGrant' };
-const GRANT_MS = 5 * 60 * 1000;
 const handles = new WeakMap();
-
-function proofDigest(proof) {
-  return createHash('sha256').update(proof).digest('hex');
-}
-
-function validGrant(homey, proof, scope) {
-  if (typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof)) return false;
-  // Homey's app-settings write scope is required to activate a proof. Only its digest is stored.
-  const grant = homey.settings.get(GRANT_KEYS[scope]);
-  if (typeof grant?.digest !== 'string' || !/^[0-9a-f]{64}$/.test(grant.digest)) return false;
-  const age = Date.now() - grant.issuedAt;
-  if (!Number.isSafeInteger(grant.issuedAt) || age < 0 || age >= GRANT_MS || grant.scope !== scope) return false;
-  return timingSafeEqual(Buffer.from(grant.digest, 'hex'), Buffer.from(proofDigest(proof), 'hex'));
-}
 
 async function slotResponse(device, slot, operation, fallback) {
   let response;
@@ -36,18 +21,18 @@ async function slotResponse(device, slot, operation, fallback) {
 }
 
 module.exports = {
-  startPinSession({ body }) {
+  startPinSession({ homey, body }) {
     const scope = body?.scope;
     if (scope !== 'read' && scope !== 'write') throw new Error('Unknown PIN session type.');
-    const proof = randomBytes(32).toString('hex');
-    return { proof, grant: { digest: proofDigest(proof), issuedAt: Date.now(), scope } };
+    return issueGrant(homey.settings, scope);
   },
 
   async manageHouseholdPins({ homey, body }) {
     const operation = body?.operation;
     const scope = operation === 'update' || operation === 'rename' ? 'write' : 'read';
-    if (!validGrant(homey, body?.proof, scope)) return { error: 'Open Yale Digital Lock app settings with permission to manage apps and try again.' };
-    if (scope === 'write') homey.settings.unset(GRANT_KEYS.write);
+    if (!claimGrant(homey.settings, body?.proof, scope)) {
+      return { code: 'pin-session-expired', error: 'This PIN session is no longer valid. Try again from Yale Digital Lock app settings.' };
+    }
 
     const driver = homey.drivers.getDriver('YD01CON');
     await driver.ready();

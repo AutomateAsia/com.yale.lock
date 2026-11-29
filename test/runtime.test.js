@@ -28,6 +28,8 @@ class FakeHomeyDevice {
 
   async setAvailable() { this.available = true; }
   async setUnavailable(message) { this.unavailable = message; }
+  async setWarning(message) { this.warning = message; }
+  async unsetWarning() { this.warning = undefined; }
   getName() { return 'Yale Keyless'; }
   log(...data) { this.logs.push(data); }
   error(...data) { this.logs.push(data); }
@@ -122,6 +124,40 @@ test('writes locked and unlocked and reads Door Lock state through the normal de
   assert.equal(door.listenerCount('report'), 0);
 });
 
+test('uncertain Door Lock reports keep the last confirmed state and warn until a recognised report', async () => {
+  const { device, door } = simulate('YD01CON', { bootReport: { 'Door Lock Mode': 'Door Unknown' } });
+  await device.onInit();
+  await new Promise(setImmediate);
+  assert.deepEqual(device.states, []);
+  assert.match(device.warning, /could not verify the lock status/);
+
+  const report = mode => door.emit('report', { name: 'DOOR_LOCK_OPERATION_REPORT' }, { 'Door Lock Mode': mode });
+  report(0xff);
+  await new Promise(setImmediate);
+  assert.equal(device.warning, undefined);
+  report(0xfe);
+  report('Door Unsecured for inside Door Handles');
+  report(null);
+  await new Promise(setImmediate);
+  assert.deepEqual(device.states, [true]);
+  assert.match(device.warning, /could not verify the lock status/);
+  report('Door Unsecured with Timeout');
+  await new Promise(setImmediate);
+  assert.deepEqual(device.states, [true, false]);
+  assert.equal(device.warning, undefined);
+});
+
+test('a fresh Door Lock event takes precedence over a delayed startup reply', async () => {
+  const { device, door } = simulate('YD01CON');
+  door.DOOR_LOCK_OPERATION_GET = async () => {
+    door.emit('report', { name: 'DOOR_LOCK_OPERATION_REPORT' }, { 'Door Lock Mode': 'Door Secured' });
+    return { 'Door Lock Mode': 'Door Unsecured' };
+  };
+  await device.onInit();
+  assert.deepEqual(device.states, [true]);
+  assert.equal(device.warning, undefined);
+});
+
 test('routes a v1-style notification through Unlocked by user with numeric userid', async () => {
   const { device, alarm, cards } = simulate('YD01CON', { notification: true });
   await device.onInit();
@@ -153,14 +189,14 @@ test('alarm dropdowns select the configured severity', () => {
 function appSettings(devices) {
   const settings = new Map();
   const homey = {
-    settings: { get: key => settings.get(key), unset: key => settings.delete(key) },
+    settings: { get: key => settings.get(key), getKeys: () => [...settings.keys()], unset: key => settings.delete(key) },
     drivers: { getDriver(id) {
       assert.equal(id, 'YD01CON');
       return { ready: async () => {}, getDevices: () => devices };
     } },
   };
   const call = async (path, body) => path === '/household-pins/session'
-    ? pinApi.startPinSession({ body })
+    ? pinApi.startPinSession({ homey, body })
     : pinApi.manageHouseholdPins({ homey, body });
   return { call, settings };
 }
@@ -168,13 +204,13 @@ function appSettings(devices) {
 async function pinManager(...devices) {
   const { call, settings } = appSettings(devices);
   const read = await call('/household-pins/session', { scope: 'read' });
-  settings.set('householdPinReadGrant', read.grant);
+  settings.set(read.settingKey, read.grant);
   const { locks } = await call('/household-pins', { operation: 'list', proof: read.proof });
   return async (operation, data, index = 0) => {
     let proof = read.proof;
     if (operation === 'update' || operation === 'rename') {
       const write = await call('/household-pins/session', { scope: 'write' });
-      settings.set('householdPinWriteGrant', write.grant);
+      settings.set(write.settingKey, write.grant);
       proof = write.proof;
     }
     return call('/household-pins', { operation, proof, lock: locks[index].id, ...data });
@@ -255,22 +291,47 @@ test('PIN API requires a fresh app-settings grant to write and consumes it befor
   await device.onInit();
   const { call, settings } = appSettings([device]);
   const read = await call('/household-pins/session', { scope: 'read' });
-  assert.match((await call('/household-pins', { operation: 'list', proof: read.proof })).error, /permission to manage apps/);
-  settings.set('householdPinReadGrant', read.grant);
+  assert.equal((await call('/household-pins', { operation: 'list', proof: read.proof })).code, 'pin-session-expired');
+  settings.set(read.settingKey, read.grant);
   const { locks } = await call('/household-pins', { operation: 'list', proof: read.proof });
   const change = { operation: 'update', lock: locks[0].id, action: 'add', slot: 9, pin: '007936' };
-  assert.match((await call('/household-pins', { ...change, proof: read.proof })).error, /permission to manage apps/);
-  assert.match((await call('/household-pins', { ...change, operation: 'rename', name: 'Alex', proof: read.proof })).error,
-    /permission to manage apps/);
+  assert.equal((await call('/household-pins', { ...change, proof: read.proof })).code, 'pin-session-expired');
+  assert.equal((await call('/household-pins', { ...change, operation: 'rename', name: 'Alex', proof: read.proof })).code,
+    'pin-session-expired');
   const write = await call('/household-pins/session', { scope: 'write' });
   const request = { ...change, proof: write.proof };
-  settings.set('householdPinWriteGrant', { ...write.grant, issuedAt: Date.now() - 300001 });
-  assert.match((await call('/household-pins', request)).error, /permission to manage apps/);
-  settings.set('householdPinWriteGrant', write.grant);
+  assert.equal((await call('/household-pins', request)).code, 'pin-session-expired');
+  settings.set(write.settingKey, write.grant);
   assert.deepEqual(await call('/household-pins', request), { status: 'occupied' });
-  assert.match((await call('/household-pins', request)).error, /permission to manage apps/);
-  assert.equal(settings.has('householdPinWriteGrant'), false);
+  assert.equal(settings.has(write.settingKey), false);
+  assert.equal((await call('/household-pins', request)).code, 'pin-session-expired');
+  settings.set(write.settingKey, write.grant);
+  assert.equal((await call('/household-pins', request)).code, 'pin-session-expired');
   assert.doesNotMatch(JSON.stringify([...settings.values()]), /007936/);
+});
+
+test('concurrent settings sessions retain separate read approvals and stale approvals expire', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { device } = simulate('YD01CON', { userCode: workingUserCode() });
+  await device.onInit();
+  const { call, settings } = appSettings([device]);
+  const first = await call('/household-pins/session', { scope: 'read' });
+  const second = await call('/household-pins/session', { scope: 'read' });
+  const abandoned = await call('/household-pins/session', { scope: 'read' });
+  for (const issued of [first, second, abandoned]) settings.set(issued.settingKey, issued.grant);
+  assert.notEqual(first.settingKey, second.settingKey);
+  const list = proof => call('/household-pins', { operation: 'list', proof });
+  assert.equal((await list(first.proof)).locks.length, 1);
+  assert.equal((await list(second.proof)).locks.length, 1);
+  assert.equal((await list(first.proof)).locks.length, 1);
+  assert.deepEqual([...settings.keys()], [abandoned.settingKey]);
+
+  now += 300001;
+  assert.equal((await list(first.proof)).code, 'pin-session-expired');
+  assert.equal((await list(abandoned.proof)).code, 'pin-session-expired');
+  await call('/household-pins/session', { scope: 'read' });
+  assert.equal(settings.has(abandoned.settingKey), false);
 });
 
 test('names are stored per device, survive app sessions, and can change without a PIN write', async () => {
@@ -403,7 +464,7 @@ test('the settings form lists all slot states and adds, replaces and removes fro
 
 test('the settings form leaves unread slots disabled for edits and obeys a cancelled removal', async () => {
   const element = await renderForm(async (path, { operation, slot }) => {
-    if (path === '/household-pins/session') return { proof: 'sample', grant: {} };
+    if (path === '/household-pins/session') return { proof: 'sample', settingKey: 'sample-key', grant: true };
     if (operation === 'list') return { locks: [{ id: 'yale', name: 'Yale' }] };
     assert.equal(operation, 'status');
     if (slot === 2) throw new Error('SDK leaked 004207');
@@ -420,6 +481,35 @@ test('the settings form leaves unread slots disabled for edits and obeys a cance
   buttons[0].fire('click');
   await element('remove').fire('click');
   assert.equal(buttons[0].attributes['aria-label'], 'Slot 1, Occupied');
+});
+
+test('the settings view renews an expired read session once and never repeats a PIN change', async () => {
+  let readGrants = 0;
+  let readAttempts = 0;
+  let writeAttempts = 0;
+  const element = await renderForm(async (path, { operation, scope, proof }) => {
+    if (path === '/household-pins/session') {
+      const token = scope === 'read' ? `read-${++readGrants}` : 'write-1';
+      return { proof: token, settingKey: token, grant: true };
+    }
+    if (operation === 'list') return { locks: [{ id: 'yale', name: 'Yale' }] };
+    if (operation === 'status') {
+      readAttempts += 1;
+      return proof === 'read-1' ? { code: 'pin-session-expired' } : { status: 'free' };
+    }
+    assert.equal(operation, 'update');
+    writeAttempts += 1;
+    return { code: 'pin-session-expired', error: 'Session expired.' };
+  });
+  element('slots').children[0].fire('click');
+  await element('check').fire('click');
+  assert.equal(element('slots').children[0].attributes['aria-label'], 'Slot 1, Free');
+  assert.equal(readGrants, 2);
+  assert.equal(readAttempts, 2);
+  element('pin').value = '004207';
+  await element('pin-form').fire('submit');
+  assert.equal(writeAttempts, 1);
+  assert.equal(element('feedback').textContent, 'Session expired.');
 });
 
 test('timed access button shows the read-only driver result without asking for a PIN', async () => {

@@ -44,5 +44,7 @@ test('CLI output preserves contracts and includes the app settings view and API'
   assert.equal(existsSync(join(buildDir, 'settings/manager.js')), true);
   assert.equal(existsSync(join(buildDir, 'api.js')), true);
   assert.equal(existsSync(join(buildDir, 'test')), false);
+  assert.equal(existsSync(join(buildDir, 'scripts')), false);
+  assert.equal(existsSync(join(buildDir, '.github')), false);
   assert.equal(existsSync(join(buildDir, 'env.json')), false);
 });
