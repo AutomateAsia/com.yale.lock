@@ -385,6 +385,7 @@ test('the lock can confirm a PIN even if saving its name fails, and the name can
   const result = await manage('update', { action: 'add', slot: 2, pin: '001408', name: 'Guest' });
   assert.equal(result.status, 'occupied');
   assert.match(result.error, /lock confirmed the PIN/);
+  assert.equal(result.code, 'pin-verified-name-unsaved');
   assert.deepEqual(await manage('status', { slot: 2 }), { status: 'occupied' });
   device.setStoreValue = setStoreValue;
   assert.deepEqual(await manage('rename', { slot: 2, name: 'Guest' }), { status: 'occupied', name: 'Guest' });
@@ -400,7 +401,8 @@ async function renderForm(call, confirm = async () => true, settings = new Map()
 
     setAttribute(name, value) { this.attributes[name] = value; }
     append(...children) { this.children.push(...children); }
-    focus() {}
+    focus() { this.focused = true; }
+    scrollIntoView(options) { this.scrollOptions = options; }
     addEventListener(event, handler) { this.listeners[event] = handler; }
     fire(event) { return this.listeners[event]?.({ preventDefault() {} }); }
   }
@@ -492,12 +494,75 @@ test('the settings form lists all slot states and adds, replaces and removes fro
   element('pin').value = '006307';
   await element('pin-form').fire('submit');
   assert.equal(buttons[6].attributes['aria-label'], 'Slot 7, Dog walker, Occupied');
+  assert.equal(element('replacement-result').hidden, false);
+  assert.equal(element('replacement-result').attributes['data-state'], 'verified');
+  assert.equal(element('replacement-result').scrollOptions.block, 'nearest');
+  assert.equal(element('replacement-title').textContent, 'New PIN verified');
+  assert.equal(element('replacement-title').focused, true);
+  assert.match(element('replacement-detail').textContent, /exact match.*slot 7/);
+  assert.doesNotMatch(element('replacement-detail').textContent, /006307/);
+  assert.equal(element('replacement-verify').hidden, true);
   await element('remove').fire('click');
+  assert.equal(element('replacement-result').hidden, true);
   assert.deepEqual(byRequest, [['add', 7, '004207'], ['replace', 7, '006307'], ['remove', 7, undefined]]);
   assert.deepEqual(confirmations, ['Replace the existing PIN in slot 7?', 'Remove the PIN in slot 7?']);
   assert.equal(buttons[6].attributes['aria-label'], 'Slot 7, Free');
   assert.equal(await device.getHouseholdSlotStatus(1), 'occupied');
   assert.doesNotMatch(element('message').textContent, /004207|006307|003501/);
+});
+
+test('a lost replacement response offers a private read-only check without sending a second PIN write', async () => {
+  const userCode = workingUserCode();
+  const setCode = userCode.USER_CODE_SET;
+  let writes = 0;
+  userCode.USER_CODE_SET = async fields => { writes += 1; await setCode(fields); };
+  const { device } = simulate('YD01CON', { userCode });
+  await device.onInit();
+  const { call, settings } = appSettings([device]);
+  const element = await renderForm(async (path, request) => {
+    const result = await call(path, request);
+    if (request.operation === 'update') throw new Error('Lost response');
+    return result;
+  }, undefined, settings);
+  element('slots').children[0].fire('click');
+  await element('check').fire('click');
+  element('replace').fire('click');
+  element('pin').value = '006307';
+  await element('pin-form').fire('submit');
+  assert.equal(element('slot-number').textContent, 'Slot 1 · Unknown');
+  assert.equal(element('replacement-result').attributes['data-state'], 'check');
+  assert.equal(element('replacement-title').textContent, 'Check the saved PIN');
+  assert.equal(element('replacement-verify').hidden, false);
+  assert.equal(element('pin').value, '');
+  element('replacement-verify').fire('click');
+  assert.equal(element('pin-form').hidden, false);
+  assert.equal(element('save').textContent, 'Check PIN');
+  element('pin').value = '006307';
+  await element('pin-form').fire('submit');
+  assert.equal(element('replacement-result').attributes['data-state'], 'verified');
+  assert.equal(element('replacement-title').textContent, 'Entered PIN matches');
+  assert.equal(element('slot-number').textContent, 'Slot 1 · Occupied');
+  assert.doesNotMatch(element('replacement-detail').textContent, /006307/);
+  assert.equal(element('pin').value, '');
+  assert.equal(writes, 1);
+  assert.deepEqual(device.logs, []);
+});
+
+test('the replacement result keeps an exact PIN match visible when Homey cannot save the name', async () => {
+  const { device } = simulate('YD01CON', { userCode: workingUserCode() });
+  await device.onInit();
+  device.setStoreValue = async () => { throw new Error('Storage unavailable'); };
+  const { call, settings } = appSettings([device]);
+  const element = await renderForm(call, undefined, settings);
+  element('slots').children[0].fire('click');
+  await element('check').fire('click');
+  element('replace').fire('click');
+  element('name').value = 'Family';
+  element('pin').value = '006307';
+  await element('pin-form').fire('submit');
+  assert.equal(element('replacement-title').textContent, 'New PIN verified');
+  assert.match(element('replacement-detail').textContent, /Use Save name to retry/);
+  assert.equal(element('name').value, 'Family');
 });
 
 test('the settings page saves the name after a separate exact PIN check, with one radio write', async () => {

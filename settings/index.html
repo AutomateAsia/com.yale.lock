@@ -58,6 +58,13 @@
           <p class="editor-description" id="yale-description">Select a slot to check its status or make a change.</p>
 
           <p class="feedback" id="yale-feedback" role="status"></p>
+          <section class="replacement-result" id="yale-replacement-result" aria-labelledby="yale-replacement-title" hidden>
+            <div role="status" aria-atomic="true">
+              <h3 id="yale-replacement-title" tabindex="-1" aria-describedby="yale-replacement-detail"></h3>
+              <p id="yale-replacement-detail"></p>
+            </div>
+            <button type="button" class="secondary" id="yale-replacement-verify" hidden>Verify saved PIN</button>
+          </section>
 
           <form id="yale-pin-form" autocomplete="off" hidden>
             <div id="yale-name-field">

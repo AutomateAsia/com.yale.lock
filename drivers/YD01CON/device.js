@@ -1,7 +1,7 @@
 'use strict';
 
 const YaleLockDevice = require('../../lib/yale-lock-device');
-const { PinError, PIN_VERIFICATION_REQUIRED, UNVERIFIED_PIN, compareOccupiedPin, getSlotStatus,
+const { PinError, PIN_VERIFICATION_REQUIRED, PIN_VERIFIED_NAME_UNSAVED, UNVERIFIED_PIN, compareOccupiedPin, getSlotStatus,
   updateSlot, validatePin, verifyOccupiedPin } = require('../../lib/user-code');
 const { canSyncClock, diagnoseSchedules, syncClock, verifyClock } = require('../../lib/schedule-diagnostic');
 const { PILOT_SLOT, matchesSchedule, readPilotSchedule, readUserSchedule, writePilotSchedule } = require('../../lib/daily-schedule');
@@ -88,7 +88,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
       } catch {
         const message = action === 'remove' ? 'The lock confirmed removal. Homey could not clear the saved name.'
           : 'The lock confirmed the PIN. Homey could not save the name. Use Save name to try again.';
-        throw new PinError(message, status);
+        throw new PinError(message, status, action === 'remove' ? undefined : PIN_VERIFIED_NAME_UNSAVED);
       }
       return status;
     });
@@ -107,7 +107,8 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
       try {
         await this.#saveHouseholdSlotName(slot, label);
       } catch {
-        throw new PinError('The lock confirmed the PIN. Homey could not save the name. Use Save name to try again.', 'occupied');
+        throw new PinError('The lock confirmed the PIN. Homey could not save the name. Use Save name to try again.',
+          'occupied', PIN_VERIFIED_NAME_UNSAVED);
       }
       return 'occupied';
     });

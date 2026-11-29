@@ -217,6 +217,21 @@ small { display: block; color: var(--muted); margin-top: 5px; }
 .form-actions, .slot-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .feedback { color: var(--ink); font-weight: 550; margin-top: 12px; }
 .feedback:empty { margin: 0; }
+.replacement-result {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--control-edge);
+  border-inline-start-width: 4px;
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--ink);
+  scroll-margin-block: 12px;
+}
+.replacement-result[data-state="verified"] { border-color: var(--accent); background: var(--accent-soft); }
+.replacement-result[data-state="check"] { border-color: var(--warn); background: var(--warn-soft); }
+.replacement-result h3 { margin: 0 0 4px; font-size: 1.05rem; line-height: 1.3; }
+.replacement-result h3:focus { outline: 2px solid currentColor; outline-offset: 3px; }
+#yale-replacement-verify { margin-top: 10px; }
 .advanced { margin-top: 18px; color: var(--muted); }
 .advanced summary { cursor: pointer; padding-block: 10px; font-weight: 650; color: var(--ink); }
 .advanced p { margin-block: 0 8px; }

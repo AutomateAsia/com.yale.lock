@@ -20,6 +20,10 @@ async function onHomeyReady(Homey) {
   const back = get('back');
   const message = get('message');
   const feedback = get('feedback');
+  const replacementResult = get('replacement-result');
+  const replacementTitle = get('replacement-title');
+  const replacementDetail = get('replacement-detail');
+  const replacementVerify = get('replacement-verify');
   const timedCheck = get('timed-check');
   const timedResult = get('timed-result');
   const clockSync = get('clock-sync');
@@ -42,6 +46,7 @@ async function onHomeyReady(Homey) {
   let filter = 'all';
   let replacing = false;
   let verifying = false;
+  let replacementState;
   let busy = false;
   let scanning = false;
   let stopScan = false;
@@ -97,10 +102,29 @@ async function onHomeyReady(Homey) {
   function selectSlot(number) {
     selected = number;
     resetEditor();
+    clearReplacementResult();
     feedback.textContent = '';
     render();
     if (window.matchMedia('(max-width: 719px)').matches) editor.scrollIntoView({ block: 'start' });
     selection.focus({ preventScroll: true });
+  }
+
+  function clearReplacementResult() {
+    replacementState = undefined;
+    replacementResult.hidden = true;
+  }
+
+  function showReplacementResult(state, title, detail) {
+    replacementState = state;
+    replacementResult.setAttribute('data-state', state);
+    replacementResult.hidden = false;
+    replacementTitle.textContent = title;
+    replacementDetail.textContent = detail;
+  }
+
+  function focusReplacementResult() {
+    replacementResult.scrollIntoView({ block: 'nearest' });
+    replacementTitle.focus({ preventScroll: true });
   }
 
   function span(className, text = '') {
@@ -169,7 +193,7 @@ async function onHomeyReady(Homey) {
           : 'Select a slot to check its status or make a change.';
     get('name-label').textContent = pinVisible ? 'Name (optional)' : 'Name';
     get('name-field').hidden = verifying;
-    form.hidden = !occupied && !free;
+    form.hidden = !occupied && !free && !verifying;
     get('pin-field').hidden = !pinVisible;
     get('pin-label').textContent = verifying ? 'PIN to check' : 'New PIN';
     get('pin-hint').textContent = verifying ? 'Enter the 4–10 digits you used at the keypad.' : '4–10 digits. Test at the keypad with the door open.';
@@ -177,7 +201,10 @@ async function onHomeyReady(Homey) {
     save.textContent = verifying ? 'Check PIN' : replacing ? 'Save replacement PIN' : free ? 'Add PIN' : 'Save name';
     cancel.hidden = !replacing && !verifying;
     get('slot-actions').hidden = !slot || pinVisible;
-    verify.hidden = slotSchedule.hidden = replace.hidden = remove.hidden = !occupied;
+    slotSchedule.hidden = replace.hidden = remove.hidden = !occupied;
+    replacementVerify.hidden = replacementState !== 'check' || verifying;
+    replacementVerify.disabled = busy;
+    verify.hidden = !occupied || !replacementVerify.hidden;
     back.hidden = !slot;
     for (const control of [check, verify, slotSchedule, replace, remove, name, pin, save, cancel, back]) control.disabled = busy;
   }
@@ -262,6 +289,7 @@ async function onHomeyReady(Homey) {
     const button = slots.get(selected).button;
     selected = null;
     resetEditor();
+    clearReplacementResult();
     feedback.textContent = '';
     render();
     if (button.hidden) get('filter-' + filter).focus();
@@ -325,17 +353,22 @@ async function onHomeyReady(Homey) {
 
   replace.addEventListener('click', () => {
     replacing = true;
+    clearReplacementResult();
     feedback.textContent = '';
     render();
     pin.focus();
   });
 
-  verify.addEventListener('click', () => {
+  function beginPinCheck() {
+    if (busy || selected === null) return;
     verifying = true;
     feedback.textContent = '';
     render();
     pin.focus();
-  });
+  }
+
+  verify.addEventListener('click', beginPinCheck);
+  replacementVerify.addEventListener('click', beginPinCheck);
 
   slotSchedule.addEventListener('click', async () => {
     if (busy || selected === null) return;
@@ -357,7 +390,7 @@ async function onHomeyReady(Homey) {
   });
 
   cancel.addEventListener('click', () => {
-    const focus = verifying ? verify : replace;
+    const focus = verifying ? (replacementState === 'check' ? replacementVerify : verify) : replace;
     resetEditor();
     feedback.textContent = '';
     render();
@@ -371,25 +404,41 @@ async function onHomeyReady(Homey) {
 
   async function comparePin() {
     const request = { operation: 'compare-pin', slot: selected, pin: pin.value };
+    const checkingReplacement = Boolean(replacementState);
     pin.value = '';
     busy = true;
-    feedback.textContent = 'Checking the PIN against the lock…';
+    if (checkingReplacement) showReplacementResult('pending', 'Checking saved PIN…', `Waiting for the lock to report slot ${selected}.`);
+    else feedback.textContent = 'Checking the PIN against the lock…';
     render();
+    let comparison;
+    let detail;
+    let status;
     try {
       const result = await writeSlot(request);
-      if (result.error) feedback.textContent = result.error;
-      else if (result.comparison === 'matches') feedback.textContent = `The entered PIN matches the code stored in slot ${selected}.`;
-      else if (result.comparison === 'different') feedback.textContent = `The code stored in slot ${selected} differs from the PIN you entered.`;
-      else if (result.status === 'free') feedback.textContent = `The lock reports that slot ${selected} is free.`;
-      else feedback.textContent = 'Homey could not verify the PIN from the lock’s report.';
+      comparison = result.error ? undefined : result.comparison;
+      if (!result.error) status = result.status;
+      if (result.error) detail = result.error;
+      else if (comparison === 'matches') detail = `The entered PIN matches the code stored in slot ${selected}.`;
+      else if (comparison === 'different') detail = `The code stored in slot ${selected} differs from the PIN you entered.`;
+      else if (result.status === 'free') detail = `The lock reports that slot ${selected} is free.`;
+      else detail = 'Homey could not verify the PIN from the lock’s report.';
     } catch {
-      feedback.textContent = 'Homey could not verify the PIN. Check the lock’s connection and try again.';
+      detail = 'Homey could not verify the PIN. Check the lock’s connection and try again.';
     } finally {
       delete request.pin;
-      resetEditor();
       busy = false;
-      render();
-      verify.focus();
+      if (checkingReplacement) {
+        if (comparison === 'matches') showReplacementResult('verified', 'Entered PIN matches', detail);
+        else showReplacementResult('check', comparison === 'different' ? 'Entered PIN differs' : 'Check the saved PIN', detail);
+      } else feedback.textContent = detail;
+      if (checkingReplacement && (status === 'occupied' || status === 'free')) {
+        showState(selected, { status, name: slots.get(selected).name });
+      } else {
+        resetEditor();
+        render();
+      }
+      if (checkingReplacement) focusReplacementResult();
+      else verify.focus();
     }
   }
 
@@ -414,17 +463,35 @@ async function onHomeyReady(Homey) {
         return;
       }
       if (request.name !== undefined && request.name !== request.pin) drafts.set(slot, request.name);
-      feedback.textContent = renaming ? 'Saving name…' : `Waiting for the lock to confirm slot ${slot}…`;
+      if (action === 'replace') {
+        showReplacementResult('pending', 'Verifying new PIN…', `Waiting for the lock to confirm slot ${slot}.`);
+        replacementVerify.hidden = true;
+        replacementResult.scrollIntoView({ block: 'nearest' });
+      } else {
+        if (action === 'remove') clearReplacementResult();
+        feedback.textContent = renaming ? 'Saving name…' : `Waiting for the lock to confirm slot ${slot}…`;
+      }
       let result = await writeSlot(request);
       if (result.code === 'pin-verification-required' && request.name && request.pin) {
-        feedback.textContent = 'Checking the PIN once more so Homey can save the name…';
+        if (action === 'replace') replacementDetail.textContent = 'Homey is reading the slot again to confirm the new PIN.';
+        else feedback.textContent = 'Checking the PIN once more so Homey can save the name…';
         result = await writeSlot({ operation: 'verify-pin-name', slot, pin: request.pin, name: request.name });
       }
       if (!result.error && result.status !== targetStatus) throw new Error();
       if (!result.error) drafts.delete(slot);
       if (filter !== 'all' && filter !== result.status) filter = 'all';
       showState(slot, result);
-      if (result.error) {
+      if (action === 'replace') {
+        const nameUnsaved = result.status === 'occupied' && result.code === 'pin-verified-name-unsaved';
+        if (!result.error || nameUnsaved) {
+          const detail = `The lock returned an exact match for the new PIN in slot ${slot}. Test it at the keypad with the door open.`;
+          showReplacementResult('verified', 'New PIN verified', nameUnsaved
+            ? `${detail} Use Save name to retry saving the slot name.` : detail);
+        } else {
+          const draftNote = drafts.get(slot) ? ' Your name draft is kept in this tab.' : '';
+          showReplacementResult('check', 'Check the saved PIN', `${result.error}${draftNote}`);
+        }
+      } else if (result.error) {
         feedback.textContent = drafts.get(slot) ? `${result.error} Your name draft is kept in this tab.` : result.error;
       } else if (renaming) {
         feedback.textContent = request.name ? 'Name saved.' : 'Name cleared.';
@@ -436,15 +503,20 @@ async function onHomeyReady(Homey) {
       }
     } catch {
       if (!renaming) showState(slot, {});
-      feedback.textContent = renaming
-        ? 'Homey could not verify that the name was saved. Check the slot and try again.'
-        : 'Homey could not verify the change. Check the slot and test at the keypad with the door open.';
-      if (drafts.get(slot)) feedback.textContent += ' Your name draft is kept in this tab.';
+      if (action === 'replace') {
+        showReplacementResult('check', 'Check the saved PIN', `Homey could not confirm the replacement in slot ${slot}. Verify the saved PIN before replacing it again.`);
+      } else {
+        feedback.textContent = renaming
+          ? 'Homey could not verify that the name was saved. Check the slot and try again.'
+          : 'Homey could not verify the change. Check the slot and test at the keypad with the door open.';
+        if (drafts.get(slot)) feedback.textContent += ' Your name draft is kept in this tab.';
+      }
     } finally {
       delete request.pin;
       busy = false;
       render();
-      focusAfter.focus({ preventScroll: true });
+      if (action === 'replace' && replacementState) focusReplacementResult();
+      else focusAfter.focus({ preventScroll: true });
     }
   }
 
@@ -452,8 +524,8 @@ async function onHomeyReady(Homey) {
     event.preventDefault();
     if (busy) return;
     const status = slots.get(selected)?.status;
+    if (verifying && selected !== null) return comparePin();
     if (status === 'free') return changeSlot('add');
-    if (status === 'occupied' && verifying) return comparePin();
     if (status === 'occupied') return changeSlot(replacing ? 'replace' : 'rename');
   });
 
@@ -592,6 +664,7 @@ async function onHomeyReady(Homey) {
     resetSlots();
     filter = 'all';
     resetEditor();
+    clearReplacementResult();
     message.textContent = 'Check the lock to see which slots are in use.';
     feedback.textContent = timedResult.textContent = '';
     clockSync.hidden = true;

@@ -43,5 +43,8 @@
   },
   "1.4.17": {
     "en": "Give saved PIN checks more time and retry a missed Z-Wave read once."
+  },
+  "1.4.18": {
+    "en": "Show whether the lock verified a replacement PIN and offer a read-only check when verification is still needed."
   }
 }
