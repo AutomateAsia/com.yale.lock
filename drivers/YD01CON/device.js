@@ -6,7 +6,7 @@ const { PinError, PIN_VERIFICATION_REQUIRED, PIN_VERIFIED_NAME_UNSAVED, UNVERIFI
   updateSlot, validatePin, verifyOccupiedPin } = require('../../lib/user-code');
 const { canSyncClock, diagnoseSchedules, syncClock, verifyClock } = require('../../lib/schedule-diagnostic');
 const { PILOT_SLOT, PILOT_RECHECK_DELAYS_MS, matchesSchedule, readPilotSchedule, writePilotSchedule } = require('../../lib/daily-schedule');
-const { clockHealth, readLockHealth } = require('../../lib/lock-health');
+const { clockHealth, decodeBattery, readBattery } = require('../../lib/lock-health');
 const { changeRecurringSchedule, inspectRecurringSchedule, parseRecurringWindow } = require('../../lib/recurring-access');
 
 const AUTO_SYNC_KEY = 'automaticClockSync';
@@ -18,6 +18,11 @@ const PILOT_CLEANUP_RETRY_MS = 60_000;
 const AUTO_SYNC_TOLERANCE_MS = 60_000;
 const TIMED_PIN_PILOT = 'timedPinPilot';
 const LOCK_HEALTH = 'verifiedLockHealth';
+const BATTERY_CAPABILITY = 'measure_battery';
+const BATTERY_CHECK_INTERVAL_MS = 24 * 60 * 60_000;
+const BATTERY_CHECK_AFTER_POWER_MS = 30_000;
+const BATTERY_BUSY_RETRY_MS = 5 * 60_000;
+const BATTERY_RECOVERED_ABOVE = 20;
 // Enable after keypad enforcement, UK summer/winter time and clock recovery are verified on the exact module.
 const RECURRING_ACCESS_VALIDATED = false;
 const MINUTE = 60_000;
@@ -47,14 +52,25 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
   #pendingPinUpdate;
   #lastPilotAttempt;
   #nextPinComparison = 0;
+  #batteryTimer;
+  #batteryListener;
+  #batteryReadInProgress;
+  #healthUpdate = Promise.resolve();
 
   async onInit() {
     await super.onInit();
     this.#queueClockCheck(CLOCK_CHECK_AFTER_POWER_MS);
+    if (this.zwaveNode) await this.#initBatteryHealth();
   }
 
   onUninit() {
     this.#stopClockChecks();
+    if (this.#batteryTimer) this.homey.clearTimeout(this.#batteryTimer.handle);
+    this.#batteryTimer = undefined;
+    if (this.#batteryListener) {
+      this.zwaveNode?.CommandClass.COMMAND_CLASS_BATTERY?.removeListener('report', this.#batteryListener);
+      this.#batteryListener = undefined;
+    }
     this.#forgetPilotPin();
     this.#pendingPinUpdate = undefined;
     super.onUninit();
@@ -62,6 +78,11 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
 
   onPowerApplied() {
     this.#queueClockCheck(CLOCK_CHECK_AFTER_POWER_MS);
+    this.#queueBatteryCheck(BATTERY_CHECK_AFTER_POWER_MS);
+  }
+
+  onLowBattery() {
+    this.#recordHealth({ battery: { state: 'reported', low: true, checkedAt: Date.now() } });
   }
 
   onKeypadUserUnlocked(slot) {
@@ -287,19 +308,101 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
 
   async checkLockHealth() {
     return this.#useNode(async node => {
-      const health = await readLockHealth(node);
-      await this.#recordHealth(health);
-      return { ...health, lastVerified: this.getVerifiedHealth() };
+      const battery = await this.#sampleBattery(node);
+      const { lockClock } = await diagnoseSchedules(node, undefined, 'clock');
+      const clock = clockHealth(lockClock);
+      await this.#recordHealth({ clock });
+      return { battery, clock, lastVerified: this.getVerifiedHealth() };
     }, 'health');
   }
 
-  async #recordHealth(health) {
-    const reports = Object.entries(health).filter(([, report]) => report.state === 'reported');
-    if (!reports.length) return;
+  async #initBatteryHealth() {
     try {
-      await this.setStoreValue(LOCK_HEALTH, { ...this.getVerifiedHealth(), ...Object.fromEntries(reports) });
+      if (!this.hasCapability(BATTERY_CAPABILITY)) await this.addCapability(BATTERY_CAPABILITY);
     } catch {
-      this.error('Could not save the last verified health readings.');
+      this.error('Could not add the battery capability in Homey.');
+    }
+    const battery = this.zwaveNode?.CommandClass.COMMAND_CLASS_BATTERY;
+    if (!battery) return;
+    this.#batteryListener = (command, report) => {
+      if (this.#batteryReadInProgress || command?.name !== 'BATTERY_REPORT') return;
+      const reading = decodeBattery(report);
+      if (reading) this.#recordHealth({ battery: { state: 'reported', ...reading, checkedAt: Date.now() } });
+    };
+    battery.on('report', this.#batteryListener);
+    const haveLevel = this.hasCapability(BATTERY_CAPABILITY)
+      && Number.isInteger(this.getCapabilityValue(BATTERY_CAPABILITY));
+    const lastChecked = this.getVerifiedHealth().battery?.checkedAt;
+    const dueIn = haveLevel && Number.isFinite(lastChecked)
+      ? Math.min(BATTERY_CHECK_INTERVAL_MS, BATTERY_CHECK_INTERVAL_MS - (Date.now() - lastChecked))
+      : 0;
+    this.#queueBatteryCheck(Math.max(BATTERY_CHECK_AFTER_POWER_MS, dueIn));
+  }
+
+  #queueBatteryCheck(delay) {
+    if (typeof this.zwaveNode?.CommandClass.COMMAND_CLASS_BATTERY?.BATTERY_GET !== 'function') return;
+    const due = Date.now() + delay;
+    if (this.#batteryTimer?.due <= due) return;
+    if (this.#batteryTimer) this.homey.clearTimeout(this.#batteryTimer.handle);
+    this.#batteryTimer = { due, handle: this.homey.setTimeout(async () => {
+      this.#batteryTimer = undefined;
+      if (this.#nodeOperationInProgress || this.getStoreValue(TIMED_PIN_PILOT)) {
+        this.#queueBatteryCheck(BATTERY_BUSY_RETRY_MS);
+        return;
+      }
+      try {
+        await this.#useNode(node => this.#sampleBattery(node), 'battery');
+      } finally {
+        this.#queueBatteryCheck(BATTERY_CHECK_INTERVAL_MS);
+      }
+    }, delay) };
+  }
+
+  async #sampleBattery(node) {
+    this.#batteryReadInProgress = true;
+    let reading;
+    try {
+      reading = await readBattery(node);
+    } finally {
+      this.#batteryReadInProgress = false;
+    }
+    if (node === this.zwaveNode) await this.#recordHealth({ battery: reading });
+    return reading;
+  }
+
+  #recordHealth({ battery, clock }) {
+    const reports = {};
+    if (battery?.state === 'reported') reports.battery = battery;
+    if (clock?.state === 'reported') reports.clock = clock;
+    if (!Object.keys(reports).length) return this.#healthUpdate;
+    this.#healthUpdate = this.#healthUpdate.then(async () => {
+      const previous = this.getVerifiedHealth();
+      const next = { ...previous, ...reports };
+      if (reports.battery) {
+        // A low percentage reading alone cannot end a warning raised by the lock.
+        next.lowBattery = battery.low === true
+          || (previous.lowBattery ?? previous.battery?.low ?? false) && !(battery.percent > BATTERY_RECOVERED_ABOVE);
+        next.batteryAlertSent = next.lowBattery && previous.batteryAlertSent === true;
+      }
+      await this.setStoreValue(LOCK_HEALTH, next);
+      if (reports.battery) await this.#publishBattery(next);
+    }).catch(() => this.error('Could not save the last verified health readings.'));
+    return this.#healthUpdate;
+  }
+
+  async #publishBattery(health) {
+    const { percent } = health.battery;
+    if (Number.isInteger(percent) && this.hasCapability(BATTERY_CAPABILITY)
+      && this.getCapabilityValue(BATTERY_CAPABILITY) !== percent) {
+      await this.setCapabilityValue(BATTERY_CAPABILITY, percent)
+        .catch(() => this.error('Could not update the battery level in Homey.'));
+    }
+    if (!health.lowBattery || health.batteryAlertSent) return;
+    try {
+      await this.homey.notifications.createNotification({ excerpt: `${this.getName()} reported low battery. Replace its four AA batteries.` });
+      await this.setStoreValue(LOCK_HEALTH, { ...health, batteryAlertSent: true });
+    } catch {
+      this.error('Could not post the low-battery notification in Homey.');
     }
   }
 

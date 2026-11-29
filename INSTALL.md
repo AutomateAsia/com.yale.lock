@@ -1,6 +1,6 @@
 # Yale Digital Lock household PINs
 
-Development build 1.4.25 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
+Development build 1.4.26 for Homey Pro on firmware 13.2.0 or later. The PIN manager and battery tracking are for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. The app ID is `com.yale.lock` and the driver ID is `YD01CON`.
 
 **Validation status.** A Homey Pro accepted a same-ID update from 1.4.7 to 1.4.8 and retained its paired YD-01-CON and saved Flow definitions. Version 1.4.9 adds automated tests for uncertain lock reports, delayed startup replies and independent PIN settings sessions. Confirm real PIN writes at the keypad with the door open.
 
@@ -8,7 +8,7 @@ Development build 1.4.25 for Homey Pro on firmware 13.2.0 or later. The PIN mana
 
 The public developer repository still has `master` at `3201e49cbcf0bb6bca284b3aa3e42b30b5d89653`, dated 16 February 2021. The App Store lists 1.4.3 and shows normal lock controls and “Unlocked by user” for the Keyless model. The Store listing exposes card names. The public snapshot supplies the exact IDs, settings, arguments and tokens used for the compatibility tests. I found no authoritative source for Store 1.4.3. [Public source](https://github.com/AutomateAsia/com.yale.lock) · [Yale Digital Lock App Store listing](https://homey.app/en-gb/app/com.yale.lock/Yale-Digital-Lock/)
 
-The fork preserves the ten complete public driver definitions, including `locked`, pairing identifiers, settings and secure inclusion. Its generated manifest preserves all twelve original custom trigger definitions. “Unlocked by user” still uses `user_unlocked` and emits the numeric `userid` token. The SDK 3 implementation uses Homey’s paired device Z-Wave API and applies the configured alarm severity in the two alarm Flow cards. Open **Household access** through Yale Digital Lock’s **App Settings**. [SDK 3 upgrade guide](https://apps.developer.homey.app/upgrade-guides/upgrading-to-sdk-v3) · [Homey guidance on compatibility](https://apps.developer.homey.app/guides/how-to-breaking-changes)
+The fork preserves the ten public driver IDs, `locked`, pairing identifiers, settings and secure inclusion. The Keyless Connected driver adds the battery capability to existing devices in place. The manifest preserves all twelve original custom trigger definitions. “Unlocked by user” still uses `user_unlocked` and emits the numeric `userid` token. The SDK 3 implementation uses Homey’s paired device Z-Wave API and applies the configured alarm severity in the two alarm Flow cards. Open **Household access** through Yale Digital Lock’s **App Settings**. [SDK 3 upgrade guide](https://apps.developer.homey.app/upgrade-guides/upgrading-to-sdk-v3) · [Homey guidance on compatibility](https://apps.developer.homey.app/guides/how-to-breaking-changes)
 
 The manager queries slots 1–20 and shows **Free**, **Occupied**, **Unavailable**, **Unknown**, or **To check**. Each edit first reads the live status. Add requires Free, and Replace and Remove require Occupied. Add and Replace accept 4–10 digits and verify the exact PIN, including leading zeros. Remove clears one slot and requires a Free report for that slot. The app does not log, store or display existing PINs. Keep Z-Wave frame logging off during tests that involve real PINs. Use the securely paired Yale driver. [Homey Z-Wave SDK](https://apps.developer.homey.app/wireless/z-wave) · [Yale Keyless Connected manual](https://yalehome.co.uk/media/wysiwyg/Keyless-manual-2020-1.pdf)
 
@@ -103,11 +103,33 @@ Re-enter the temporary PIN and choose **End test and clear slot 20** after the l
 
 In **Lock health → Check last PIN attempt**, look for the stage, send outcome and lock read-back. Homey keeps only the latest diagnostic in memory and omits the digits. Send confirmation and an exact PIN match are separate. Use a free slot between 2 and 10 for the first plain PIN write test if slot 1 is occupied. Confirm that the temporary PIN works with the door open, then remove it and verify cleanup before starting the timed test. Use **Read battery and clock** for timestamped readings. Homey labels a reading as **Last verified** if a fresh check fails.
 
+## Track battery health
+
+In Homey Dashboards, add **Yale lock battery** from the Apps tab and select the existing Keyless lock. The widget displays the last verified report and its time in Homey’s timezone. It marks readings older than 48 hours as stale. Battery percentage is the lock’s estimate for the four AA batteries together. Homey Insights starts recording the battery capability when the lock reports a percentage after the update. A saved reading from the previous build can appear on the widget with its original time. [Homey Dashboards](https://support.homey.app/hc/en-us/articles/16732145289116-Create-and-manage-Homey-Dashboards) · [Homey battery capabilities](https://apps.developer.homey.app/the-basics/devices/best-practices/battery-status)
+
+Homey listens for battery reports and checks the pack about once a day and after a reported power-up. It defers a background check during a PIN operation or supervised timed test. **Read battery and clock** still requests an on-demand reading. The widget refreshes from the saved report. An explicit low-battery report from the lock adds a Timeline alert. A new reading above 20% re-arms the alert after a low-battery episode. The original Yale **Battery alarm** Flow retains its severity options.
+
+After installing in place, check the existing device and Flows, then read the battery from App Settings. Confirm that the dashboard time and value match and that the battery capability is available in Insights. Check the Timeline alert against a genuine low-battery report when one occurs.
+
 ## Trigger a Flow from a named slot
 
 Save a name for an occupied slot and choose **Unlocked by a named keypad slot** as your Flow trigger. Use **Slot name** or numeric **User ID** in a notification. To act for only one person, filter by **User ID** so renaming the slot does not affect the filter. The existing **Unlocked by user** card still emits its numeric **User ID**. Home Assistant’s Z-Wave examples show how to use keypad events and slot IDs in automations. [Home Assistant Z-Wave events](https://www.home-assistant.io/integrations/zwave_js/#events)
 
+### Set up front-door Flows
+
+| Flow | Homey setup |
+| --- | --- |
+| Named unlock in the Timeline | **Unlocked by a named keypad slot** → Create a Timeline notification using the **Slot name** tag. Use wording such as “The Yale unlocked with [Slot name]’s PIN.” |
+| Yale still unlocked | **Unlocked for duration** set to two minutes → Check that the Yale is still unlocked → Create a Timeline notification. |
+| Front door ajar | On a contact sensor fitted to the same physical door, choose **Contact alarm turned on for duration** and set it to two minutes → Check that the contact alarm is still on → Create a Timeline notification. |
+| Front door check when everyone leaves | In Advanced Flow, use **The last person left home**. If the contact alarm is on, report that the door is ajar. From the other branch, check whether the Yale is unlocked and report that the door is closed but unlocked. |
+| Critical battery push | **The battery alarm is set off** with **Critically Low Battery** selected → Send a push notification to the Homey account that should receive it. |
+
+Select the paired devices and notification recipient in your own Homey. The door reminders use the lock and contact readings independently. Check reset-on-relock at the door and verify the critical-battery push when the lock reports that alarm. [Homey Flow](https://support.homey.app/hc/en-us/articles/360009669174-Create-your-first-Flow) · [Homey Advanced Flow](https://homey.app/en-us/features/advanced-flow/)
+
 This build shows the last verified daily schedule for each checked slot. Recurring edits require keypad checks on this module in GMT and BST and a clock recovery test after battery replacement. The app is designed for one window within a day on the chosen weekdays. The lock must enforce it even with Homey offline. Homey reports the module's advertised count separately from the one schedule entry the app checks. [Keymaster access windows](https://github.com/FutureTense/keymaster) · [Yale model certification](https://manual.zwave.eu/backend/make.php?cert=ZC10-17115874&lang=en&sku=YD-01-CON)
+
+For the next supervised pilot, use an expendable slot to test whether programming the end one minute earlier makes the user-facing cutoff reliable. Check before, inside and after the window while the test PIN is still present. Verify PIN and schedule cleanup, including recovery after an app restart. At the next normal battery replacement, verify a fresh battery reading, clock recovery and household PIN operation.
 
 ### Keep the lock clock in sync
 

@@ -661,7 +661,7 @@ async function onHomeyReady(Homey) {
         continue;
       }
       const drift = Math.abs(last.driftSeconds);
-      const value = kind === 'battery' ? (last.low ? 'Low battery warning' : `${last.percent}%`)
+      const value = kind === 'battery' ? (last.low || health.lastVerified?.lowBattery ? 'Low battery warning' : `${last.percent}%`)
         : drift <= 60 ? 'Within one minute of Homey' : `${drift} seconds ${last.driftSeconds > 0 ? 'fast' : 'slow'}`;
       const prefix = current?.state === 'reported' ? '' : 'No current reading. Last verified ';
       addLine(`${label} · ${prefix}${value} · ${new Date(last.checkedAt).toLocaleString()}`);

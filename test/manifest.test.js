@@ -25,7 +25,21 @@ function checkContracts(manifest) {
 
   const drivers = byId(manifest.drivers);
   assert.equal(manifest.drivers.length, upstream.drivers.length);
-  assert.deepEqual(drivers, byId(upstream.drivers));
+  const originalDrivers = byId(upstream.drivers);
+  assert.deepEqual(drivers, {
+    ...originalDrivers,
+    YD01CON: {
+      ...originalDrivers.YD01CON,
+      capabilities: [...originalDrivers.YD01CON.capabilities, 'measure_battery'],
+      energy: { batteries: ['AA', 'AA', 'AA', 'AA'] },
+    },
+  });
+  assert.deepEqual(manifest.widgets['lock-battery'].settings, [
+    { id: 'lock', type: 'autocomplete', title: { en: 'Yale lock' } },
+  ]);
+  assert.deepEqual(manifest.widgets['lock-battery'].api, {
+    getReading: { method: 'GET', path: '/:deviceId' },
+  });
 
   const expected = { ...upstream.flow, triggers: byId(upstream.flow.triggers) };
   const { named_slot_unlocked: named, ...existing } = byId(manifest.flow.triggers);
@@ -46,6 +60,10 @@ test('CLI output preserves contracts and includes the app settings view and API'
   assert.equal(existsSync(join(buildDir, 'settings/manager.css')), true);
   assert.equal(existsSync(join(buildDir, 'settings/manager.js')), true);
   assert.equal(existsSync(join(buildDir, 'api.js')), true);
+  for (const entry of ['public/index.html', 'public/battery.js', 'public/battery.css', 'api.js',
+    '__assets__/preview-light.png', '__assets__/preview-dark.png']) {
+    assert.equal(existsSync(join(buildDir, 'widgets/lock-battery', entry)), true, entry);
+  }
   assert.equal(existsSync(join(buildDir, 'test')), false);
   assert.equal(existsSync(join(buildDir, 'scripts')), false);
   assert.equal(existsSync(join(buildDir, '.github')), false);

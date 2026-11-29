@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yale lock battery</title>
+  <link rel="stylesheet" href="battery.css">
+  <script defer src="battery.js"></script>
+</head>
+<body class="homey-widget">
+  <main class="battery-card" aria-label="Yale lock battery" aria-live="polite">
+    <div class="battery-icon" id="icon" aria-hidden="true" hidden><span id="charge"></span></div>
+    <div class="battery-details">
+      <p class="lock-name" id="name">Yale lock battery</p>
+      <p class="battery-level" id="level" hidden></p>
+      <p class="battery-description" id="description">Loading battery reading…</p>
+      <time id="checked" hidden></time>
+    </div>
+  </main>
+</body>
+</html>

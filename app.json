@@ -8,7 +8,7 @@
   "description": {
     "en": "Adds support for Yale Digital Locks"
   },
-  "version": "1.4.25",
+  "version": "1.4.26",
   "compatibility": ">=13.2.0",
   "author": {
     "name": "Mike Lim",
@@ -312,8 +312,17 @@
         "en": "YD-01-CON Smart Living"
       },
       "capabilities": [
-        "locked"
+        "locked",
+        "measure_battery"
       ],
+      "energy": {
+        "batteries": [
+          "AA",
+          "AA",
+          "AA",
+          "AA"
+        ]
+      },
       "images": {
         "large": "/drivers/YD01CON/assets/images/large.jpg",
         "small": "/drivers/YD01CON/assets/images/small.jpg"
@@ -1112,5 +1121,29 @@
       ],
       "id": "YRD256"
     }
-  ]
+  ],
+  "widgets": {
+    "lock-battery": {
+      "name": {
+        "en": "Yale lock battery"
+      },
+      "height": 136,
+      "settings": [
+        {
+          "id": "lock",
+          "type": "autocomplete",
+          "title": {
+            "en": "Yale lock"
+          }
+        }
+      ],
+      "api": {
+        "getReading": {
+          "method": "GET",
+          "path": "/:deviceId"
+        }
+      },
+      "id": "lock-battery"
+    }
+  }
 }

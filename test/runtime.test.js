@@ -10,16 +10,23 @@ const { runInNewContext } = require('node:vm');
 
 const manifest = require('../app.json');
 const pinApi = require('../api');
+const batteryWidget = require('../widgets/lock-battery/api');
 const { reports, outcomes } = require('./fixtures/upstream-alarm-events.json');
 const { UNVERIFIED_PIN } = require('../lib/user-code');
 
 class FakeHomeyDevice {
   store = new Map();
+  capabilities = new Map([['locked', null]]);
+  addedCapabilities = [];
 
   async setCapabilityValue(id, value) {
-    assert.equal(id, 'locked');
-    this.states.push(value);
+    assert.ok(this.hasCapability(id), id);
+    this.capabilities.set(id, value);
+    if (id === 'locked') this.states.push(value);
   }
+  hasCapability(id) { return this.capabilities.has(id); }
+  getCapabilityValue(id) { return this.capabilities.get(id); }
+  async addCapability(id) { this.addedCapabilities.push(id); this.capabilities.set(id, null); }
 
   registerCapabilityListener(id, callback) {
     assert.equal(id, 'locked');
@@ -31,6 +38,7 @@ class FakeHomeyDevice {
   async setWarning(message) { this.warning = message; }
   async unsetWarning() { this.warning = undefined; }
   getName() { return 'Yale Keyless'; }
+  getData() { return this.data; }
   log(...data) { this.logs.push(data); }
   error(...data) { this.logs.push(data); }
   getStoreValue(key) { return this.store.get(key); }
@@ -53,12 +61,13 @@ try {
   Module._load = load;
 }
 
-function simulate(id, { userCode, notification = false, bootReport, unreachable = false } = {}) {
+function simulate(id, { userCode, battery, notification = false, bootReport, unreachable = false } = {}) {
   const device = new (routes.get(id))();
   const alarm = new EventEmitter();
   const door = new EventEmitter();
   const sent = [];
   const cards = [];
+  const notifications = [];
   const flow = {
     getDeviceTriggerCard(card) {
       assert.ok(manifest.flow.triggers.some(trigger => trigger.id === card), card);
@@ -76,6 +85,7 @@ function simulate(id, { userCode, notification = false, bootReport, unreachable 
   device.states = [];
   device.homey = {
     flow,
+    notifications: { async createNotification(event) { notifications.push(event); } },
     zwave: { async getNode(target) {
       assert.equal(target, device);
       if (unreachable) throw new Error('Missing paired node');
@@ -83,10 +93,11 @@ function simulate(id, { userCode, notification = false, bootReport, unreachable 
         COMMAND_CLASS_DOOR_LOCK: door,
         [notification ? 'COMMAND_CLASS_NOTIFICATION' : 'COMMAND_CLASS_ALARM']: alarm,
         COMMAND_CLASS_USER_CODE: userCode,
+        COMMAND_CLASS_BATTERY: battery,
       } };
     } },
   };
-  return { device, alarm, door, cards, sent };
+  return { device, alarm, door, cards, sent, notifications };
 }
 
 for (const { drivers, events } of outcomes) {
@@ -173,9 +184,10 @@ test('alarm dropdowns select the configured severity', () => {
   const listeners = new Map();
   const app = new App();
   app.log = () => {};
-  app.homey = { flow: { getDeviceTriggerCard: id => ({
-    registerRunListener: callback => listeners.set(id, callback),
-  }) } };
+  app.homey = {
+    flow: { getDeviceTriggerCard: id => ({ registerRunListener: callback => listeners.set(id, callback) }) },
+    dashboards: { getWidget: () => ({ registerSettingAutocompleteListener() {} }) },
+  };
   app.onInit();
   assert.deepEqual([...listeners.keys()], ['tamper_alarm', 'battery_alarm']);
   for (const matches of listeners.values()) {
@@ -869,8 +881,8 @@ test('clock sync requires an explicit confirmation and shows the lock’s verifi
   assert.match(element('timed-result').textContent, /Lock clock verified after synchronisation/);
 });
 
-function simulateClockMaintenance() {
-  const fixture = simulate('YD01CON');
+function simulateClockMaintenance(options) {
+  const fixture = simulate('YD01CON', options);
   const { device } = fixture;
   const getNode = device.homey.zwave.getNode;
   const timers = new Map();
@@ -917,6 +929,104 @@ test('health shows real battery and clock readings and keeps the last verified b
   assert.equal(current.battery.state, 'unreadable');
   assert.deepEqual(current.lastVerified.battery, initial.battery);
   assert.equal(battery.listenerCount('report'), 0);
+});
+
+test('updates an existing Yale with a read-only battery widget and defers collection while a timed test is active', async () => {
+  let gets = 0;
+  const battery = Object.assign(new EventEmitter(), {
+    async BATTERY_GET() { gets += 1; return { 'Battery Level (Raw)': [87] }; },
+  });
+  const { device, pending, runCheck } = simulateClockMaintenance({ battery });
+  device.data = { token: 'simulated-pairing-token' };
+  const stored = { state: 'reported', percent: 90, checkedAt: Date.now() - 1000 };
+  device.store.set('verifiedLockHealth', { battery: stored });
+  await device.onInit();
+  assert.deepEqual(device.addedCapabilities, ['measure_battery']);
+  assert.equal(device.hasCapability('locked'), true);
+  assert.deepEqual(pending(), [30_000]);
+
+  const widgetHomey = {
+    drivers: { getDriver(id) {
+      assert.equal(id, 'YD01CON');
+      return { async ready() {}, getDevices: () => [device] };
+    } },
+    clock: { getTimezone: () => 'Europe/London' },
+  };
+  let findLock;
+  const app = new App();
+  app.log = () => {};
+  app.homey = {
+    ...widgetHomey,
+    flow: { getDeviceTriggerCard: () => ({ registerRunListener() {} }) },
+    dashboards: { getWidget(id) {
+      assert.equal(id, 'lock-battery');
+      return { registerSettingAutocompleteListener(setting, search) {
+        assert.equal(setting, 'lock');
+        findLock = search;
+      } };
+    } },
+  };
+  app.onInit();
+  const [selected] = await findLock('keyless');
+  assert.equal(selected.name, 'Yale Keyless');
+  assert.match(selected.id, /^[0-9a-f]{64}$/);
+  assert.deepEqual(await findLock('other'), []);
+  const widget = deviceId => batteryWidget.getReading({ homey: widgetHomey, params: { deviceId } });
+  assert.deepEqual(await widget(selected.id), {
+    found: true, name: 'Yale Keyless', timezone: 'Europe/London',
+    reading: { percent: 90, low: false, checkedAt: stored.checkedAt },
+  });
+  assert.deepEqual(await widget('another-device'), { found: false });
+  assert.equal(gets, 0);
+  assert.equal(device.getCapabilityValue('measure_battery'), null);
+  device.store.set('timedPinPilot', { state: 'ready' });
+  await runCheck();
+  assert.deepEqual(pending(), [5 * 60_000]);
+  assert.equal(gets, 0);
+  device.store.delete('timedPinPilot');
+  await runCheck();
+  assert.equal(gets, 1);
+  assert.equal(device.getCapabilityValue('measure_battery'), 87);
+  assert.equal((await widget(selected.id)).reading.percent, 87);
+  assert.deepEqual(pending(), [24 * 60 * 60_000]);
+  device.onUninit();
+  assert.deepEqual(pending(), []);
+  assert.equal(battery.listenerCount('report'), 0);
+});
+
+test('low-battery reports alert once until recovery, alongside the original Yale alarm Flow', async () => {
+  const battery = new EventEmitter();
+  const { device, alarm, cards, notifications } = simulate('YD01CON', { battery });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const report = value => battery.emit('report', { name: 'BATTERY_REPORT' }, { 'Battery Level (Raw)': [value] });
+  await device.onInit();
+  report(90);
+  await settle();
+  assert.equal(device.getCapabilityValue('measure_battery'), 90);
+  report(0xff);
+  report(0xff);
+  await settle();
+  assert.equal(notifications.length, 1);
+  assert.equal(device.getVerifiedHealth().battery.low, true);
+  assert.equal(device.getCapabilityValue('measure_battery'), 90);
+
+  device.onUninit();
+  await device.onInit();
+  report(15);
+  alarm.emit('report', { name: 'ALARM_REPORT' }, { 'Alarm Type': 168, 'Alarm Level': 0 });
+  await settle();
+  assert.equal(notifications.length, 1);
+  assert.equal(device.getCapabilityValue('measure_battery'), 15);
+  assert.equal(device.getVerifiedHealth().lowBattery, true);
+  assert.deepEqual(cards.at(-1), { id: 'battery_alarm', tokens: {}, state: { alarmtype: '2' } });
+  report(95);
+  await settle();
+  assert.equal(device.getVerifiedHealth().lowBattery, false);
+  report(0xff);
+  await settle();
+  assert.equal(notifications.length, 2);
+  assert.deepEqual(device.addedCapabilities, ['measure_battery']);
+  device.onUninit();
 });
 
 test('automatic clock sync is opt-in and checks after startup, periodically, and on the Yale power-up report', async () => {

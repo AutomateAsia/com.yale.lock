@@ -67,5 +67,8 @@
   },
   "1.4.25": {
     "en": "Recheck timed schedule writes separately and report the lock's schedule read-back."
+  },
+  "1.4.26": {
+    "en": "Track the Keyless Connected battery level in Insights and on a dashboard widget, and alert when the lock reports low battery."
   }
 }
