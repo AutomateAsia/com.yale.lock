@@ -310,6 +310,10 @@ test('PIN API requires a fresh app-settings grant to write and consumes it befor
     'pin-session-expired');
   assert.equal((await call('/household-pins', { operation: 'set-clock-maintenance', lock: change.lock, enabled: true, proof: read.proof })).code,
     'pin-session-expired');
+  for (const operation of ['pilot-start', 'pilot-end']) {
+    assert.equal((await call('/household-pins', { operation, lock: change.lock, pin: '007936', proof: read.proof })).code,
+      'pin-session-expired');
+  }
   const write = await call('/household-pins/session', { scope: 'write' });
   const request = { ...change, proof: write.proof };
   assert.equal((await call('/household-pins', request)).code, 'pin-session-expired');
@@ -752,4 +756,69 @@ test('the settings page confirms enabling automatic clock sync and persists the 
   await toggle.fire('click');
   assert.equal(device.getClockMaintenance().enabled, false);
   assert.deepEqual(pending(), []);
+});
+
+async function simulateTimedPinPilot(t) {
+  const now = Date.parse('2026-11-29T20:20:45Z');
+  t.mock.method(Date, 'now', () => now);
+  const fixture = simulateClockMaintenance();
+  const { device, clock } = fixture;
+  clock.TIME_PARAMETERS_GET = async () => clockFields(new Date(now));
+  clock.TIME_PARAMETERS_SET = async () => assert.fail('The test must not reset the lock clock');
+  await device.onInit();
+  const commands = device.zwaveNode.CommandClass;
+  const code = workingUserCode();
+  const setCode = code.USER_CODE_SET;
+  const writes = [];
+  code.USER_CODE_SET = async fields => {
+    assert.equal(fields['User Identifier'], 20);
+    writes.push(fields['User ID Status']);
+    await setCode(fields);
+  };
+  commands.COMMAND_CLASS_USER_CODE = code;
+  commands.COMMAND_CLASS_TIME = Object.assign(new EventEmitter(), {
+    async TIME_GET() { return { 'Hour Local Time': 20, 'Minute Local Time': 20, 'Second Local Time': 45 }; },
+  });
+  let saved = {};
+  const schedule = Object.assign(new EventEmitter(), {
+    async SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET(fields) {
+      assert.deepEqual(fields, { 'User Identifier': 20, 'Schedule Slot ID': 1 });
+      return { ...fields, 'Week Day Bitmask': 0, ...saved };
+    },
+    async SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_SET(fields) {
+      assert.equal(fields['User Identifier'], 20);
+      assert.equal(fields['Schedule Slot ID'], 1);
+      assert.equal((await code.USER_CODE_GET({ 'User Identifier': 20 }))['User ID Status'], fields['Set Action'] ? 'Occupied' : 'Available');
+      saved = fields;
+    },
+  });
+  commands.COMMAND_CLASS_SCHEDULE_ENTRY_LOCK = schedule;
+  return { ...fixture, now, writes, schedule };
+}
+
+test('timed PIN pilot programs and cleans up only the free test slot with exact read-back', async t => {
+  const { device, writes, pending, now } = await simulateTimedPinPilot(t);
+  assert.deepEqual(await device.getTimedPinPilot(), { state: 'available', slot: 20 });
+  const result = await device.startTimedPinPilot('004207');
+  assert.equal(result.state, 'ready');
+  assert.equal(result.startAt, Date.parse('2026-11-29T20:24:00Z'));
+  assert.equal(result.endAt, result.startAt + 180_000);
+  assert.deepEqual(pending(), [result.cleanupAt - now]);
+  assert.equal(await device.getHouseholdSlotStatus(1), 'occupied');
+  assert.equal(await device.getHouseholdSlotStatus(20), 'occupied');
+  await assert.rejects(device.updateHouseholdSlot('remove', 20), /End the timed PIN test/);
+  assert.doesNotMatch(JSON.stringify(device.writes), /004207/);
+  assert.deepEqual(await device.endTimedPinPilot('004207'), { state: 'cleared', slot: 20 });
+  assert.deepEqual(writes, ['Occupied', 'Available']);
+  assert.equal(await device.getHouseholdSlotStatus(20), 'free');
+  assert.deepEqual(await device.getTimedPinPilot(), { state: 'available', slot: 20 });
+});
+
+test('an unverified schedule rolls back the temporary PIN and leaves slot 1 occupied', async t => {
+  const { device, writes, schedule } = await simulateTimedPinPilot(t);
+  schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_SET = async () => { throw new Error('Schedule not accepted'); };
+  await assert.rejects(device.startTimedPinPilot('004207'), /Slot 20 was cleared/);
+  assert.deepEqual(writes, ['Occupied', 'Available']);
+  assert.equal(await device.getHouseholdSlotStatus(20), 'free');
+  assert.equal(await device.getHouseholdSlotStatus(1), 'occupied');
 });

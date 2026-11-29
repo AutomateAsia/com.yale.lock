@@ -89,6 +89,18 @@
         <button type="button" class="secondary" id="yale-timed-check">Check timed access</button>
         <button type="button" class="secondary" id="yale-clock-sync" hidden>Sync lock clock</button>
         <pre id="yale-timed-result" role="status"></pre>
+        <section aria-labelledby="yale-pilot-heading">
+          <h2 id="yale-pilot-heading">Test a temporary PIN</h2>
+          <p>Use a fresh PIN in slot 20. Keep the door open and another way in available.</p>
+          <button type="button" class="secondary" id="yale-pilot-check">Check test slot</button>
+          <p id="yale-pilot-status" role="status"></p>
+          <form id="yale-pilot-form" autocomplete="off" hidden>
+            <label for="yale-pilot-pin">Temporary test PIN</label>
+            <input id="yale-pilot-pin" type="password" inputmode="numeric" autocomplete="new-password"
+              required pattern="[0-9]{4,10}" minlength="4" maxlength="10">
+            <div class="form-actions"><button type="submit" class="primary" id="yale-pilot-action"></button></div>
+          </form>
+        </section>
         <div id="yale-clock-maintenance" hidden>
           <p>Automatic sync checks every six hours and after a detected lock restart. Homey corrects the clock when it is more than one minute off.</p>
           <button type="button" class="secondary" id="yale-clock-maintenance-toggle">Enable automatic sync</button>

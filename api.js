@@ -30,7 +30,7 @@ module.exports = {
 
   async manageHouseholdPins({ homey, body }) {
     const operation = body?.operation;
-    const scope = ['update', 'rename', 'verify-pin-name', 'sync-clock', 'set-clock-maintenance'].includes(operation) ? 'write' : 'read';
+    const scope = ['update', 'rename', 'verify-pin-name', 'sync-clock', 'set-clock-maintenance', 'pilot-start', 'pilot-end'].includes(operation) ? 'write' : 'read';
     if (!claimGrant(homey.settings, body?.proof, scope)) {
       return { code: 'pin-session-expired', error: 'This PIN session is no longer valid. Try again from Yale Digital Lock app settings.' };
     }
@@ -50,6 +50,15 @@ module.exports = {
 
     const { device } = match;
     const { slot } = body;
+    if (['pilot-status', 'pilot-start', 'pilot-end'].includes(operation)) {
+      try {
+        if (operation === 'pilot-start') return await device.startTimedPinPilot(body.pin);
+        if (operation === 'pilot-end') return await device.endTimedPinPilot(body.pin);
+        return await device.getTimedPinPilot();
+      } catch (error) {
+        return { error: error instanceof PinError ? error.message : 'Homey could not verify the timed PIN test. Check its status before proceeding.' };
+      }
+    }
     if (operation === 'status') return slotResponse(device, slot, () => device.getHouseholdSlotStatus(slot), UNREADABLE_SLOT);
     if (operation === 'rename') return slotResponse(device, slot,
       () => device.renameHouseholdSlot(slot, body.name), 'Homey could not save the name. Try again.');

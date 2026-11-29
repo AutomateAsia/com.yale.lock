@@ -1,6 +1,6 @@
 # Yale Digital Lock household PINs
 
-Development build 1.4.14 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
+Development build 1.4.15 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
 
 **Validation status.** A Homey Pro accepted a same-ID update from 1.4.7 to 1.4.8 and retained its paired YD-01-CON and saved Flow definitions. Version 1.4.9 adds automated tests for uncertain lock reports, delayed startup replies and independent PIN settings sessions. Confirm real PIN writes at the keypad with the door open.
 
@@ -90,6 +90,12 @@ The YD-01-CON certification with fingerprint `0x0129 / 0x0007 / 0x0001` lists **
 5. Once native schedule writing is supported, verify one temporary PIN with the door open and an independent way in. Confirm entry inside the chosen window and rejection outside it while Homey is offline. Confirm that your usual PIN still works. The keypad test verifies lock-side enforcement.
 
 The diagnostic reports schedule support. Homey access windows still require live evidence that the relevant commands work on the paired Yale. For a one-off visit, Yale documents a **24-hour visitor PIN** under **Set/Delete One Day Code**. [Yale Keyless Connected manual, p. 11](https://yalehome.co.uk/media/wysiwyg/Keyless-manual-2020-1.pdf)
+
+### Test one temporary PIN
+
+Keep the door open with another way in. In **Timed PIN access**, select **Check test slot** and confirm slot 20 is free. Enter a fresh PIN and choose **Start timed test**. Homey requires slot 20, its schedule entry and the lock clocks to pass preflight. Continue after Homey confirms the exact PIN and schedule. Try once before the displayed GMT window, once inside it, and once after. Check that your usual PIN still grants entry.
+
+Re-enter the temporary PIN and choose **End test and clear slot 20** after the last attempt. Homey tries to clean up automatically two minutes after the window closes while the app is running. You can also end the test immediately if it behaves unexpectedly. If Homey restarts or cannot confirm cleanup, re-enter the temporary PIN and use **End test** again. If you need to remove it at the keypad, use the Yale master PIN menu **Delete User Code** for slot 20 only, then recheck the slot and schedule in Homey. [Yale Keyless support](https://yalehome.co.uk/support/product-support/keyless/)
 
 ### Keep the lock clock in sync
 

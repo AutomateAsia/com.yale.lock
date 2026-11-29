@@ -222,6 +222,9 @@ small { display: block; color: var(--muted); margin-top: 5px; }
 .advanced p { margin-block: 0 8px; }
 .advanced pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 8px; }
 .advanced pre:empty { margin: 0; }
+.advanced section { margin-block: 16px; padding: 14px; border: 1px solid var(--edge); border-radius: 12px; background: var(--surface); }
+.advanced section h2 { color: var(--ink); margin-bottom: 6px; }
+#yale-pilot-status:not(:empty) { color: var(--ink); margin-block: 10px 0; }
 
 @media (max-width: 719px) {
   .editor:not(.selected) { display: none; }

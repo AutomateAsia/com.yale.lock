@@ -24,6 +24,11 @@ async function onHomeyReady(Homey) {
   const clockMaintenancePanel = get('clock-maintenance');
   const clockMaintenanceToggle = get('clock-maintenance-toggle');
   const clockMaintenanceStatus = get('clock-maintenance-status');
+  const pilotCheck = get('pilot-check');
+  const pilotForm = get('pilot-form');
+  const pilotPin = get('pilot-pin');
+  const pilotAction = get('pilot-action');
+  const pilotStatus = get('pilot-status');
   const labels = { unchecked: 'To check', occupied: 'Occupied', free: 'Free', unknown: 'Unknown', unavailable: 'Unavailable' };
   const rows = { unchecked: 'Check slot to see status', occupied: 'No name', free: 'Available for a new PIN', unknown: 'Check again', unavailable: 'Slot unavailable' };
   const filters = ['all', 'occupied', 'free'];
@@ -38,6 +43,7 @@ async function onHomeyReady(Homey) {
   let scanning = false;
   let stopScan = false;
   let readSession;
+  let pilotState;
 
   function api(path, body) {
     return new Promise((resolve, reject) => {
@@ -176,6 +182,23 @@ async function onHomeyReady(Homey) {
     scan.disabled = busy && (!scanning || stopScan);
     lock.disabled = timedCheck.disabled = clockSync.disabled = busy;
     clockMaintenanceToggle.disabled = busy;
+    pilotCheck.disabled = pilotPin.disabled = pilotAction.disabled = busy;
+  }
+
+  function showPilot(result) {
+    pilotState = result.state;
+    pilotForm.hidden = !['available', 'ready', 'cleanup-needed'].includes(pilotState);
+    pilotAction.textContent = pilotState === 'available' ? 'Start timed test' : 'End test and clear slot 20';
+    if (result.error) pilotStatus.textContent = result.error;
+    else if (pilotState === 'available') pilotStatus.textContent = 'Slot 20 and its test schedule are free.';
+    else if (pilotState === 'cleared') pilotStatus.textContent = 'Homey confirmed slot 20 is free and its test schedule is empty.';
+    else if (pilotState === 'preparing') pilotStatus.textContent = 'Homey is still verifying the temporary PIN and schedule. Check the test slot again before using the keypad.';
+    else if (pilotState === 'ready') {
+      const time = value => new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }).format(value);
+      pilotStatus.textContent = `Lock read-back matched. With the door open, try once before ${time(result.startAt)} GMT, once inside ${time(result.startAt)}–${time(result.endAt)} GMT, and once after ${time(result.endAt)} GMT. Then end the test. Cleanup is due at ${time(result.cleanupAt)} GMT while Homey is running.`;
+    } else {
+      pilotStatus.textContent = 'The test needs cleanup. Enter the temporary test PIN and end the test before using slot 20 again.';
+    }
   }
 
   function showClockMaintenance(maintenance) {
@@ -472,6 +495,39 @@ async function onHomeyReady(Homey) {
     }
   });
 
+  pilotCheck.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true;
+    pilotPin.value = '';
+    pilotStatus.textContent = 'Checking slot 20…';
+    render();
+    try { showPilot(await read('pilot-status')); }
+    catch { showPilot({ error: 'Homey could not read the test slot. Check again with the lock reachable.' }); }
+    finally { busy = false; render(); }
+  });
+
+  pilotForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (busy || pilotForm.hidden) return;
+    const starting = pilotState === 'available';
+    const request = { operation: starting ? 'pilot-start' : 'pilot-end', pin: pilotPin.value };
+    pilotPin.value = '';
+    busy = true;
+    render();
+    try {
+      const prompt = starting ? 'Start the test on free slot 20? Keep the door open until the test is cleared.' : 'Remove the temporary PIN from slot 20 and erase its test schedule?';
+      if (!await confirm(prompt)) return;
+      pilotStatus.textContent = starting ? 'Programming and checking slot 20…' : 'Clearing and checking slot 20…';
+      showPilot(await writeSlot(request));
+    } catch {
+      showPilot({ error: 'Homey could not verify the request. Check the test slot before proceeding.' });
+    } finally {
+      delete request.pin;
+      busy = false;
+      render();
+    }
+  });
+
   lock.addEventListener('change', () => {
     selected = null;
     resetSlots();
@@ -480,6 +536,9 @@ async function onHomeyReady(Homey) {
     message.textContent = 'Check the lock to see which slots are in use.';
     feedback.textContent = timedResult.textContent = '';
     clockSync.hidden = true;
+    pilotForm.hidden = true;
+    pilotState = undefined;
+    pilotPin.value = pilotStatus.textContent = '';
     showClockMaintenance(clockMaintenanceByLock.get(lock.value));
     render();
   });
