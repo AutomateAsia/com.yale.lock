@@ -92,3 +92,39 @@ test('returns an unreadable state without disclosing transport error contents', 
   assert.deepEqual(result.capabilities, { state: 'unreadable' });
   assert.doesNotMatch(JSON.stringify(result), /secret/);
 });
+
+test('separate probes accept a split year and distinguish a silent clock from an invalid report', async () => {
+  const calls = [];
+  const clock = Object.assign(new EventEmitter(), {
+    async [CLOCK_GET]() {
+      calls.push(CLOCK_GET);
+      return { 'Year 1': 7, 'Year 2 (Raw)': [234], Month: 11, Day: 29, Hour: 20, Minute: 1, Second: 4 };
+    },
+  });
+  const node = nodeWith(undefined, clock);
+  assert.deepEqual(await diagnoseSchedules(node, 10, 'clock'), { lockClock: { state: 'reported', value: '2026-11-29 20:01:04' } });
+  assert.deepEqual(calls, [CLOCK_GET]);
+  clock[CLOCK_GET] = async () => ({ 'Year 1': 0, 'Year 2': 0, Month: 0, secret: 'not copied' });
+  const bad = await diagnoseSchedules(node, 5, 'clock');
+  assert.equal(bad.lockClock.reason, 'unrecognised-report');
+  assert.deepEqual(bad.lockClock.sample, { 'Year 1': 0, 'Year 2': 0, Month: 0 });
+  assert.doesNotMatch(JSON.stringify(bad), /not copied/);
+  clock[CLOCK_GET] = async () => undefined;
+  assert.equal((await diagnoseSchedules(node, 5, 'clock')).lockClock.reason, 'no-report');
+  clock[CLOCK_GET] = async () => { throw new Error('redacted'); };
+  assert.equal((await diagnoseSchedules(node, 5, 'clock')).lockClock.reason, 'request-failed');
+  assert.equal(clock.listenerCount('report'), 0);
+});
+
+test('Time and Date use their own requests and matching report shapes', async () => {
+  const calls = [];
+  const split = Object.assign(new EventEmitter(), {
+    async TIME_GET() { calls.push('time'); return { 'Hour Local Time': 20, 'Minute Local Time': 15, 'Second Local Time': 2 }; },
+    async DATE_GET() { calls.push('date'); return { 'Year 1': 7, 'Year 2': 234, Month: 11, Day: 29 }; },
+  });
+  const node = nodeWith();
+  node.CommandClass.COMMAND_CLASS_TIME = split;
+  assert.deepEqual(await diagnoseSchedules(node, 10, 'time'), { lockClock: { state: 'reported', value: '20:15:02' } });
+  assert.deepEqual(await diagnoseSchedules(node, 10, 'date'), { lockClock: { state: 'reported', value: '2026-11-29' } });
+  assert.deepEqual(calls, ['time', 'date']);
+});

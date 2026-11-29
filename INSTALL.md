@@ -1,6 +1,6 @@
 # Yale Digital Lock household PINs
 
-Development build 1.4.9 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
+Development build 1.4.10 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
 
 **Validation status.** A Homey Pro accepted a same-ID update from 1.4.7 to 1.4.8 and retained its paired YD-01-CON and saved Flow definitions. Version 1.4.9 adds automated tests for uncertain lock reports, delayed startup replies and independent PIN settings sessions. Confirm real PIN writes at the keypad with the door open.
 
@@ -84,7 +84,7 @@ The YD-01-CON certification with fingerprint `0x0129 / 0x0007 / 0x0001` lists **
 
 
 1. Open **More → Apps → Yale Digital Lock → gear → App Settings** in the Homey mobile app. Expand **Timed PIN access** and tap **Check timed access**.
-2. Copy the fingerprint, reported schedule slots and lock clock. Include the firmware version from the device’s Z-Wave settings. The check sends only Z-Wave read commands for schedule capabilities and clock. It leaves PINs, schedules and clock settings untouched.
+2. Copy the fingerprint, reported schedule slots and lock clock. Include the firmware version from the device’s Z-Wave settings. The check reads schedule capabilities and clock separately. When the clock does not yield a valid full report, it also probes Time and Date. All requests use the paired secure driver and leave PINs, schedules and clock settings untouched.
 3. A positive slot count means the lock advertised that schedule type. Look for the corresponding read and write commands to be exposed by Homey. Zero means the lock reported no slots of that type. If Homey shows **Unavailable** or **No readable reply**, the check did not confirm support. Try again with the lock reachable. The clock value is displayed as reported by the lock, without assuming its timezone.
 4. Once native schedule writing is supported, verify one temporary PIN with the door open and an independent way in. Confirm entry inside the chosen window and rejection outside it while Homey is offline. Confirm that your usual PIN still works. Lock-side enforcement is proven by the keypad test. The diagnostic only establishes which commands and reports Homey can use.
 

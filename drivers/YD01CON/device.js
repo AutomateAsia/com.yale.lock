@@ -63,8 +63,8 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     });
   }
 
-  async checkTimedAccess() {
-    return this.#useNode(diagnoseSchedules);
+  async checkTimedAccess(probe) {
+    return this.#useNode(node => diagnoseSchedules(node, undefined, probe));
   }
 
   async #saveHouseholdSlotName(slot, name) {

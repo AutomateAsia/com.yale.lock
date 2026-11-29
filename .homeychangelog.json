@@ -19,5 +19,8 @@
   },
   "1.4.9": {
     "en": "Flag uncertain lock status and keep PIN settings sessions independent on different phones or browser tabs."
+  },
+  "1.4.10": {
+    "en": "Run separate read-only checks for the lock’s schedule support, date and clock."
   }
 }

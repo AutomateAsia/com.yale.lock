@@ -8,7 +8,7 @@
   "description": {
     "en": "Adds support for Yale Digital Locks"
   },
-  "version": "1.4.9",
+  "version": "1.4.10",
   "compatibility": ">=13.2.0",
   "author": {
     "name": "Mike Lim",

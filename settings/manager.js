@@ -340,12 +340,14 @@ async function onHomeyReady(Homey) {
     timedResult.textContent = 'Reading the lock’s schedule capabilities and clock…';
     render();
     try {
-      const result = await read('timed');
+      const result = await read('timed', { probe: 'schedules' });
       if (result.error) {
         timedResult.textContent = result.error;
         return;
       }
       const statusLabels = { 'not-exposed': 'Unavailable through this Homey driver', unreadable: 'No readable reply' };
+      const reasonLabels = { 'no-report': 'No matching reply', 'unrecognised-report': 'Reply received; clock value could not be read',
+        'request-failed': 'Homey could not complete the request' };
       const lines = [`Z-Wave fingerprint ${result.fingerprint ?? 'Unknown'}`];
       if (result.capabilities.state === 'reported') {
         const labels = { weekday: 'Weekday', yearDay: 'Date range', dailyRepeating: 'Daily repeating' };
@@ -358,7 +360,14 @@ async function onHomeyReady(Homey) {
       } else {
         lines.push(`Schedule capabilities — ${statusLabels[result.capabilities.state]}`);
       }
-      lines.push(`Lock clock — ${result.lockClock.value ?? statusLabels[result.lockClock.state]}`);
+      const clock = await read('timed', { probe: 'clock' });
+      const describe = reply => reply.error ?? reply.lockClock.value ?? reasonLabels[reply.lockClock.reason] ?? statusLabels[reply.lockClock.state];
+      lines.push(`Lock clock — ${describe(clock)}`);
+      if (clock.lockClock?.state !== 'reported') {
+        const time = await read('timed', { probe: 'time' });
+        const date = await read('timed', { probe: 'date' });
+        lines.push(`Separate time read — ${describe(time)}`, `Separate date read — ${describe(date)}`);
+      }
       timedResult.textContent = lines.join('\n');
     } catch {
       timedResult.textContent = 'Homey could not check timed access. Try again with the lock reachable.';

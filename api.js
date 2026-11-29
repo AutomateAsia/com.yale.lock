@@ -58,7 +58,7 @@ module.exports = {
     );
     if (operation === 'timed') {
       try {
-        return await device.checkTimedAccess();
+        return await device.checkTimedAccess(body.probe);
       } catch (error) {
         return { error: error instanceof PinError ? error.message : 'Homey could not check timed access.' };
       }
