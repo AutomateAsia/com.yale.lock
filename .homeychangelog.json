@@ -25,5 +25,8 @@
   },
   "1.4.11": {
     "en": "Read the lock’s UTC clock and verify a manual clock sync on the supported Keyless Connected module."
+  },
+  "1.4.12": {
+    "en": "Offer automatic clock sync after a detected lock restart and on a regular schedule."
   }
 }

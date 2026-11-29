@@ -21,11 +21,15 @@ async function onHomeyReady(Homey) {
   const timedCheck = get('timed-check');
   const timedResult = get('timed-result');
   const clockSync = get('clock-sync');
+  const clockMaintenancePanel = get('clock-maintenance');
+  const clockMaintenanceToggle = get('clock-maintenance-toggle');
+  const clockMaintenanceStatus = get('clock-maintenance-status');
   const labels = { unchecked: 'To check', occupied: 'Occupied', free: 'Free', unknown: 'Unknown', unavailable: 'Unavailable' };
   const rows = { unchecked: 'Check slot to see status', occupied: 'No name', free: 'Available for a new PIN', unknown: 'Check again', unavailable: 'Slot unavailable' };
   const filters = ['all', 'occupied', 'free'];
   const slots = new Map();
   const namesByLock = new Map();
+  const clockMaintenanceByLock = new Map();
   let selected = null;
   let filter = 'all';
   let replacing = false;
@@ -170,6 +174,25 @@ async function onHomeyReady(Homey) {
     scan.textContent = scanning ? 'Stop checking' : 'Check all slots';
     scan.disabled = busy && (!scanning || stopScan);
     lock.disabled = timedCheck.disabled = clockSync.disabled = busy;
+    clockMaintenanceToggle.disabled = busy;
+  }
+
+  function showClockMaintenance(maintenance) {
+    clockMaintenanceByLock.set(lock.value, maintenance);
+    clockMaintenancePanel.hidden = !maintenance?.available && !maintenance?.enabled;
+    if (clockMaintenancePanel.hidden) return;
+    clockMaintenanceToggle.textContent = maintenance.enabled ? 'Disable automatic sync' : 'Enable automatic sync';
+    const check = maintenance.lastCheck;
+    const statuses = {
+      current: 'Clock within one minute of Homey',
+      synchronised: 'Clock synchronised and verified',
+      unreadable: 'Homey could not read the lock clock',
+      unverified: 'Homey could not verify the clock change',
+    };
+    clockMaintenanceStatus.textContent = !maintenance.enabled ? 'Automatic sync is off.'
+      : !maintenance.available ? 'Automatic sync is on. The lock clock is currently unavailable.'
+        : check ? `${statuses[check.status]} · ${new Date(check.checkedAt).toLocaleString()}`
+          : 'Automatic sync is on. Waiting for the first check.';
   }
 
   function showState(number, result) {
@@ -343,6 +366,7 @@ async function onHomeyReady(Homey) {
     render();
     try {
       const result = await read('timed', { probe: 'schedules' });
+      if (result.clockMaintenance) showClockMaintenance(result.clockMaintenance);
       if (result.error) {
         timedResult.textContent = result.error;
         return;
@@ -402,6 +426,30 @@ async function onHomeyReady(Homey) {
     }
   });
 
+  clockMaintenanceToggle.addEventListener('click', async () => {
+    const maintenance = clockMaintenanceByLock.get(lock.value);
+    if (busy || clockMaintenancePanel.hidden || !maintenance) return;
+    const enabled = !maintenance.enabled;
+    pin.value = '';
+    busy = true;
+    render();
+    try {
+      if (enabled && !await confirm('Enable automatic clock sync? A correction can shift any timed access rules already stored on the lock.')) return;
+      const { proof } = await authorize('write');
+      const result = await api('/household-pins', { operation: 'set-clock-maintenance', lock: lock.value, enabled, proof });
+      if (!result.clockMaintenance) {
+        clockMaintenanceStatus.textContent = result.error ?? 'Homey could not save automatic clock sync.';
+        return;
+      }
+      showClockMaintenance(result.clockMaintenance);
+    } catch {
+      clockMaintenanceStatus.textContent = 'Homey could not verify that the setting was saved. Check timed access to refresh it.';
+    } finally {
+      busy = false;
+      render();
+    }
+  });
+
   lock.addEventListener('change', () => {
     selected = null;
     resetSlots();
@@ -410,11 +458,13 @@ async function onHomeyReady(Homey) {
     message.textContent = 'Check the lock to see which slots are in use.';
     feedback.textContent = timedResult.textContent = '';
     clockSync.hidden = true;
+    showClockMaintenance(clockMaintenanceByLock.get(lock.value));
     render();
   });
 
   window.addEventListener('pagehide', () => { stopScan = true; });
   clockSync.hidden = true;
+  clockMaintenancePanel.hidden = true;
   render();
   Homey.ready();
   const connection = get('connection');
@@ -427,6 +477,7 @@ async function onHomeyReady(Homey) {
     }
     for (const entry of result.locks) {
       namesByLock.set(entry.id, { ...entry.slotNames });
+      clockMaintenanceByLock.set(entry.id, entry.clockMaintenance);
       const option = document.createElement('option');
       option.value = entry.id;
       option.textContent = entry.name;
@@ -437,6 +488,7 @@ async function onHomeyReady(Homey) {
       return;
     }
     lock.value = result.locks[0].id;
+    showClockMaintenance(clockMaintenanceByLock.get(lock.value));
     resetSlots();
     render();
     get('lock-picker').hidden = result.locks.length === 1;

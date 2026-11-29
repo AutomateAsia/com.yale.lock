@@ -1,6 +1,6 @@
 # Yale Digital Lock household PINs
 
-Development build 1.4.11 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
+Development build 1.4.12 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
 
 **Validation status.** A Homey Pro accepted a same-ID update from 1.4.7 to 1.4.8 and retained its paired YD-01-CON and saved Flow definitions. Version 1.4.9 adds automated tests for uncertain lock reports, delayed startup replies and independent PIN settings sessions. Confirm real PIN writes at the keypad with the door open.
 
@@ -90,6 +90,12 @@ The YD-01-CON certification with fingerprint `0x0129 / 0x0007 / 0x0001` lists **
 5. Once native schedule writing is supported, verify one temporary PIN with the door open and an independent way in. Confirm entry inside the chosen window and rejection outside it while Homey is offline. Confirm that your usual PIN still works. The keypad test verifies lock-side enforcement.
 
 The diagnostic reports schedule support. Homey access windows still require live evidence that the relevant commands work on the paired Yale. For a one-off visit, Yale documents a **24-hour visitor PIN** under **Set/Delete One Day Code**. [Yale Keyless Connected manual, p. 11](https://yalehome.co.uk/media/wysiwyg/Keyless-manual-2020-1.pdf)
+
+### Keep the lock clock in sync
+
+Open **Timed PIN access → Enable automatic sync** and confirm. Homey saves this choice for the selected lock. It reads the clock when enabled, after the app starts, about ten seconds after a reported lock power-up, and every six hours. Homey only writes its current UTC time when the lock reports more than one minute of drift. If the first read fails it tries again about a minute later. If a write cannot be verified immediately, Homey waits and reads again without repeating the write. The settings page shows the result and time of the most recent automatic check. Use **Disable automatic sync** to stop background checks.
+
+After replacing batteries, open **Check timed access** to confirm the lock clock. Use **Sync lock clock** if it has gone stale and the automatic check has not run. The certification for the Keyless Connected says that changing batteries preserves user codes and settings. Yale documents clock loss on power-off for related Z-Wave locks. The power-up report on the exact Keyless hardware still needs a battery-change test. [YD-01-CON certification data](https://manual.zwave.eu/backend/make.php?cert=ZC10-17115874&lang=en&sku=YD-01-CON) · [Yale Z-Wave Plus Integrators Guide](https://support.getvera.com/hc/en-us/article_attachments/360040421394)
 
 ## Firmware availability
 

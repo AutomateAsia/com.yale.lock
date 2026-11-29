@@ -4,7 +4,7 @@ An SDK 3 continuation of the Yale Digital Lock app by Automate Asia. **Household
 
 The app ID remains `com.yale.lock`, and the original driver IDs, capabilities and Flow definitions are preserved. This build requires Homey Pro firmware 13.2.0 or later.
 
-See [the install and rollback guide](INSTALL.md) for the CLI build, pairing and Flow checks, and physical lock validation. The timed access section reads supported schedules and offers manual clock synchronisation on the compatible Yale module. Schedule programming depends on further hardware verification.
+See [the install and rollback guide](INSTALL.md) for the CLI build, pairing and Flow checks, and physical lock validation. The timed access section reads supported schedules and offers manual and opt-in automatic clock synchronisation on the compatible Yale module. Schedule programming depends on further hardware verification.
 
 Upstream source is credited to Mike Lim, John Bothe and the original contributors. This repository starts from [AutomateAsia/com.yale.lock](https://github.com/AutomateAsia/com.yale.lock/tree/3201e49cbcf0bb6bca284b3aa3e42b30b5d89653) and retains the upstream package’s [ISC license](LICENSE).
 

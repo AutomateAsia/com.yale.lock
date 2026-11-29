@@ -29,7 +29,7 @@ module.exports = {
 
   async manageHouseholdPins({ homey, body }) {
     const operation = body?.operation;
-    const scope = ['update', 'rename', 'sync-clock'].includes(operation) ? 'write' : 'read';
+    const scope = ['update', 'rename', 'sync-clock', 'set-clock-maintenance'].includes(operation) ? 'write' : 'read';
     if (!claimGrant(homey.settings, body?.proof, scope)) {
       return { code: 'pin-session-expired', error: 'This PIN session is no longer valid. Try again from Yale Digital Lock app settings.' };
     }
@@ -42,7 +42,7 @@ module.exports = {
     });
 
     if (operation === 'list') return { locks: locks.map(({ id, device }) => ({
-      id, name: device.getName(), slotNames: device.getHouseholdSlotNames(),
+      id, name: device.getName(), slotNames: device.getHouseholdSlotNames(), clockMaintenance: device.getClockMaintenance(),
     })) };
     const match = locks.find(lock => lock.id === body.lock);
     if (!match) return { error: 'This Yale lock is no longer selected. Reopen app settings and choose it again.' };
@@ -58,7 +58,8 @@ module.exports = {
     );
     if (operation === 'timed') {
       try {
-        return await device.checkTimedAccess(body.probe);
+        const result = await device.checkTimedAccess(body.probe);
+        return body.probe === 'schedules' ? { ...result, clockMaintenance: device.getClockMaintenance() } : result;
       } catch (error) {
         return { error: error instanceof PinError ? error.message : 'Homey could not check timed access.' };
       }
@@ -68,6 +69,13 @@ module.exports = {
         return await device.syncTimedAccessClock();
       } catch (error) {
         return { error: error instanceof PinError ? error.message : 'Homey could not verify the clock change.' };
+      }
+    }
+    if (operation === 'set-clock-maintenance') {
+      try {
+        return { clockMaintenance: await device.setClockMaintenance(body.enabled) };
+      } catch (error) {
+        return { error: error instanceof PinError ? error.message : 'Homey could not save automatic clock sync.' };
       }
     }
     return { error: 'Unknown household PIN operation.' };

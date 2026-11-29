@@ -300,6 +300,8 @@ test('PIN API requires a fresh app-settings grant to write and consumes it befor
     'pin-session-expired');
   assert.equal((await call('/household-pins', { operation: 'sync-clock', lock: change.lock, proof: read.proof })).code,
     'pin-session-expired');
+  assert.equal((await call('/household-pins', { operation: 'set-clock-maintenance', lock: change.lock, enabled: true, proof: read.proof })).code,
+    'pin-session-expired');
   const write = await call('/household-pins/session', { scope: 'write' });
   const request = { ...change, proof: write.proof };
   assert.equal((await call('/household-pins', request)).code, 'pin-session-expired');
@@ -558,4 +560,131 @@ test('clock sync requires an explicit confirmation and shows the lock’s verifi
   await element('clock-sync').fire('click');
   assert.equal(writes, 1);
   assert.match(element('timed-result').textContent, /Lock clock verified after synchronisation/);
+});
+
+function simulateClockMaintenance() {
+  const fixture = simulate('YD01CON');
+  const { device } = fixture;
+  const getNode = device.homey.zwave.getNode;
+  const timers = new Map();
+  const clock = new EventEmitter();
+  device.homey.zwave.getNode = async target => {
+    const node = await getNode(target);
+    Object.assign(node, { manufacturerId: 297, productTypeId: 7, productId: 1 });
+    node.CommandClass.COMMAND_CLASS_TIME_PARAMETERS = clock;
+    return node;
+  };
+  device.homey.setTimeout = (callback, delay) => {
+    const handle = Symbol();
+    timers.set(handle, { callback, delay });
+    return handle;
+  };
+  device.homey.clearTimeout = handle => timers.delete(handle);
+  const pending = () => [...timers.values()].map(entry => entry.delay);
+  const runCheck = async () => {
+    assert.equal(timers.size, 1);
+    const [handle, { callback }] = timers.entries().next().value;
+    timers.delete(handle);
+    await callback();
+  };
+  return { ...fixture, clock, pending, runCheck };
+}
+
+function clockFields(time) {
+  return { Year: time.getUTCFullYear(), Month: time.getUTCMonth() + 1, Day: time.getUTCDate(),
+    'Hour UTC': time.getUTCHours(), 'Minute UTC': time.getUTCMinutes(), 'Second UTC': time.getUTCSeconds() };
+}
+
+test('automatic clock sync is opt-in and checks after startup, periodically, and on the Yale power-up report', async () => {
+  const { device, clock, alarm, cards, pending, runCheck } = simulateClockMaintenance();
+  let report = clockFields(new Date(Date.now() - 30_000));
+  let reads = 0;
+  let writes = 0;
+  clock.TIME_PARAMETERS_GET = async () => { reads += 1; return report; };
+  clock.TIME_PARAMETERS_SET = async fields => { writes += 1; report = fields; };
+  const powerReport = { 'Alarm Type': 0x82, 'Alarm Level': 0 };
+  await device.onInit();
+  assert.equal(device.getClockMaintenance().enabled, false);
+  alarm.emit('report', { name: 'ALARM_REPORT' }, powerReport);
+  assert.deepEqual(pending(), []);
+  await device.setClockMaintenance(true);
+  assert.deepEqual(pending(), [10_000]);
+  await runCheck();
+  assert.equal(reads, 1);
+  assert.equal(writes, 0);
+  assert.equal(device.getClockMaintenance().lastCheck.status, 'current');
+  assert.deepEqual(pending(), [6 * 60 * 60_000]);
+
+  alarm.emit('report', { name: 'ALARM_REPORT' }, { 'Alarm Type': 0x82, 'Alarm Level': 1 });
+  assert.deepEqual(pending(), [6 * 60 * 60_000]);
+  report = clockFields(new Date('2000-01-04T10:25:15Z'));
+  alarm.emit('report', { name: 'ALARM_REPORT' }, powerReport);
+  alarm.emit('report', { name: 'ALARM_REPORT' }, powerReport);
+  assert.deepEqual(pending(), [10_000]);
+  await runCheck();
+  assert.equal(reads, 3);
+  assert.equal(writes, 1);
+  assert.equal(cards.length, 0);
+  assert.equal(device.getClockMaintenance().lastCheck.status, 'synchronised');
+  await runCheck();
+  assert.equal(writes, 1);
+  assert.deepEqual(pending(), [6 * 60 * 60_000]);
+  device.onUninit();
+  assert.deepEqual(pending(), []);
+  await device.onInit();
+  assert.deepEqual(pending(), [10_000]);
+  await device.setClockMaintenance(false);
+  assert.deepEqual(pending(), []);
+});
+
+test('automatic clock sync handles a lost read and a delayed write read-back without sending the write twice', async () => {
+  const { device, clock, pending, runCheck } = simulateClockMaintenance();
+  const stale = clockFields(new Date('2000-01-04T10:25:15Z'));
+  let report;
+  let reads = 0;
+  let writes = 0;
+  clock.TIME_PARAMETERS_GET = async () => {
+    reads += 1;
+    if (reads === 1 || reads === 3) throw new Error('Radio did not respond');
+    return reads === 2 ? stale : report;
+  };
+  clock.TIME_PARAMETERS_SET = async fields => { writes += 1; report = fields; };
+  await device.onInit();
+  await device.setClockMaintenance(true);
+  await runCheck();
+  assert.equal(device.getClockMaintenance().lastCheck.status, 'unreadable');
+  assert.equal(writes, 0);
+  assert.deepEqual(pending(), [60_000]);
+  await runCheck();
+  assert.equal(device.getClockMaintenance().lastCheck.status, 'unverified');
+  assert.equal(writes, 1);
+  assert.deepEqual(pending(), [15_000]);
+  await runCheck();
+  assert.equal(device.getClockMaintenance().lastCheck.status, 'synchronised');
+  assert.equal(writes, 1);
+  assert.deepEqual(pending(), [6 * 60 * 60_000]);
+  device.onUninit();
+});
+
+test('the settings page confirms enabling automatic clock sync and persists the choice for this lock', async () => {
+  const { device, clock, pending } = simulateClockMaintenance();
+  clock.TIME_PARAMETERS_GET = async () => clockFields(new Date());
+  clock.TIME_PARAMETERS_SET = async () => assert.fail('Toggling automatic sync must not directly write to the lock');
+  await device.onInit();
+  const { call, settings } = appSettings([device]);
+  let accepted = false;
+  const element = await renderForm(call, async () => accepted, settings);
+  const toggle = element('clock-maintenance-toggle');
+  assert.equal(element('clock-maintenance').hidden, false);
+  assert.equal(toggle.textContent, 'Enable automatic sync');
+  await toggle.fire('click');
+  assert.equal(device.getClockMaintenance().enabled, false);
+  accepted = true;
+  await toggle.fire('click');
+  assert.equal(toggle.textContent, 'Disable automatic sync');
+  assert.equal(device.getClockMaintenance().enabled, true);
+  assert.deepEqual(pending(), [10_000]);
+  await toggle.fire('click');
+  assert.equal(device.getClockMaintenance().enabled, false);
+  assert.deepEqual(pending(), []);
 });

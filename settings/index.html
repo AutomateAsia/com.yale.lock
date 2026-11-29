@@ -88,6 +88,11 @@
         <button type="button" class="secondary" id="yale-timed-check">Check timed access</button>
         <button type="button" class="secondary" id="yale-clock-sync" hidden>Sync lock clock</button>
         <pre id="yale-timed-result" role="status"></pre>
+        <div id="yale-clock-maintenance" hidden>
+          <p>Automatic sync checks every six hours and after a detected lock restart. Homey corrects the clock when it is more than one minute off.</p>
+          <button type="button" class="secondary" id="yale-clock-maintenance-toggle">Enable automatic sync</button>
+          <p id="yale-clock-maintenance-status" role="status"></p>
+        </div>
       </details>
     </div>
   </main>
