@@ -61,5 +61,8 @@
   },
   "1.4.23": {
     "en": "Give named PINs the full confirmation window and retry inconclusive read-backs with no additional write."
+  },
+  "1.4.24": {
+    "en": "Give the timed PIN pilot paced read-only retries when setup or cleanup misses the lock's confirmation."
   }
 }

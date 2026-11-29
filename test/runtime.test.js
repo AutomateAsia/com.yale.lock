@@ -1080,6 +1080,43 @@ test('an unverified schedule rolls back the temporary PIN and leaves slot 1 occu
   assert.equal(await device.getHouseholdSlotStatus(1), 'occupied');
 });
 
+test('the timed PIN pilot rechecks slow add and remove results without repeating either write', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { device, writes } = await simulateTimedPinPilot(t);
+  const userCode = device.zwaveNode.CommandClass.COMMAND_CLASS_USER_CODE;
+  const originalRead = userCode.USER_CODE_GET;
+  const originalSet = userCode.USER_CODE_SET;
+  let missedReads = 0;
+  userCode.USER_CODE_SET = async fields => {
+    await originalSet(fields);
+    missedReads = fields['User ID Status'] === 'Occupied' ? 4 : 2;
+  };
+  userCode.USER_CODE_GET = async fields => {
+    if (fields['User Identifier'] === 20 && missedReads > 0) {
+      missedReads -= 1;
+      throw new Error('Radio reply missed');
+    }
+    return originalRead(fields);
+  };
+  const settle = () => new Promise(setImmediate);
+  const starting = device.startTimedPinPilot('004207');
+  await settle();
+  assert.deepEqual(writes, ['Occupied']);
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal((await device.getTimedPinPilot()).state, 'preparing');
+  t.mock.timers.tick(4000);
+  assert.equal((await starting).state, 'ready');
+  assert.equal(device.getPinDiagnostics().write.followUpRead, 'matches');
+  const clearing = device.endTimedPinPilot('004207');
+  await settle();
+  assert.deepEqual(writes, ['Occupied', 'Available (not set)']);
+  t.mock.timers.tick(2000);
+  assert.deepEqual(await clearing, { state: 'cleared', slot: 20 });
+  assert.equal((await device.getTimedPinPilot()).state, 'available');
+  assert.equal(await device.getHouseholdSlotStatus(1), 'occupied');
+});
+
 test('recovery can finish a pilot after the PIN was removed and the app lost the temporary secret', async t => {
   const { device, writes } = await simulateTimedPinPilot(t);
   await device.startTimedPinPilot('004207');

@@ -312,7 +312,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     if (pilot && this.#pilotPin && Date.now() < pilot.cleanupAt) return { ...pilot, slot: PILOT_SLOT };
     return this.#useNode(async node => {
       if (pilot) {
-        const status = await getSlotStatus(node?.CommandClass.COMMAND_CLASS_USER_CODE, PILOT_SLOT, 4_000);
+        const status = await getSlotStatus(node?.CommandClass.COMMAND_CLASS_USER_CODE, PILOT_SLOT);
         const schedule = await readPilotSchedule(node);
         const canErase = schedule.state === 'empty' || matchesSchedule(schedule, pilot);
         return { ...pilot, slot: PILOT_SLOT, state: 'cleanup-needed', pinRequired: status !== 'free' || !canErase };
@@ -352,13 +352,12 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
       try {
         attempt.phase = 'programming-pin';
         try {
-          await this.#writePin(node, 'add', PILOT_SLOT, pin, 4_000);
+          await this.#writePin(node, 'add', PILOT_SLOT, pin);
           mayHaveAdded = true;
         } catch (error) {
           if (error.code !== PIN_VERIFICATION_REQUIRED) throw error;
           mayHaveAdded = true;
-          const observe = value => { this.#lastPinWrite.followUpRead = value; };
-          await verifyOccupiedPin(node.CommandClass.COMMAND_CLASS_USER_CODE, PILOT_SLOT, pin, undefined, observe);
+          if (!await this.#recheckPilotSlot(node, pin)) throw error;
           this.#lastPinWrite.result = 'verified';
         }
         attempt.phase = 'programming-schedule';
@@ -418,12 +417,20 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     try {
       if (!canSyncClock(node) || this.zwaveNode !== node) return false;
       const userCode = node.CommandClass.COMMAND_CLASS_USER_CODE;
-      const status = await getSlotStatus(userCode, PILOT_SLOT, 4_000);
+      const status = await getSlotStatus(userCode, PILOT_SLOT);
       if (status === 'occupied') {
         if (!pin) return false;
-        await verifyOccupiedPin(userCode, PILOT_SLOT, pin);
+        try {
+          await verifyOccupiedPin(userCode, PILOT_SLOT, pin);
+        } catch {
+          if (!await this.#recheckPilotSlot(node, pin)) return false;
+        }
         if (this.zwaveNode !== node) return false;
-        await updateSlot(userCode, 'remove', PILOT_SLOT, undefined, 4_000);
+        try {
+          await updateSlot(userCode, 'remove', PILOT_SLOT);
+        } catch {
+          if (!await this.#recheckPilotSlot(node)) return false;
+        }
       } else if (status !== 'free') return false;
       const schedule = await readPilotSchedule(node, undefined, true);
       if (schedule.state === 'empty') return true;
@@ -432,6 +439,26 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     } catch {
       return false;
     }
+  }
+
+  async #recheckPilotSlot(node, pin) {
+    const userCode = node.CommandClass.COMMAND_CLASS_USER_CODE;
+    for (const delay of [2000, 4000, 4000]) {
+      await new Promise(resolve => setTimeout(resolve, delay));
+      if (this.zwaveNode !== node) return false;
+      try {
+        if (pin) {
+          const { status, comparison } = await compareOccupiedPin(userCode, PILOT_SLOT, pin);
+          if (this.#lastPilotAttempt?.phase === 'programming-pin' && this.#lastPinWrite?.result === 'unverified') {
+            this.#lastPinWrite.followUpRead = comparison === 'unverified' ? status : comparison;
+          }
+          if (comparison === 'matches') return true;
+        } else if (await getSlotStatus(userCode, PILOT_SLOT) === 'free') return true;
+      } catch {
+        // Read the persisted slot again after transient transport errors.
+      }
+    }
+    return false;
   }
 
   async #expirePilot(retry = false) {
