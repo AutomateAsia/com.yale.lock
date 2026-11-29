@@ -49,5 +49,8 @@
   },
   "1.4.19": {
     "en": "Show PIN write diagnostics, verified schedule and health readings, and a named keypad-slot Flow card."
+  },
+  "1.4.20": {
+    "en": "Retry a missed PIN read-back once after writing, while sending the write only once."
   }
 }

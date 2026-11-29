@@ -103,6 +103,24 @@ test('accepts a typed report for the correct slot after ignoring unrelated data'
   assert.equal(userCode.listenerCount('report'), 0);
 });
 
+test('retries verification when a successful write yields no usable first read, without writing again', async () => {
+  let writes = 0;
+  let reads = 0;
+  const observations = {};
+  const userCode = lock(async () => {
+    reads += 1;
+    if (reads === 1) return report(2, 'Available');
+    if (reads === 2) return undefined;
+    return report(2, 'Occupied', Buffer.from(PIN));
+  }, async () => { writes += 1; });
+  const options = { observe: fields => Object.assign(observations, fields) };
+  assert.equal(await updateSlot(userCode, 'add', 2, PIN, 60, options), 'occupied');
+  assert.equal(writes, 1);
+  assert.equal(reads, 3);
+  assert.equal(observations.retryingRead, true);
+  assert.equal(observations.readBack, 'matches');
+});
+
 test('removes one occupied slot using the v1 clear encoding and exact free read-back', async () => {
   let cleared = false;
   const writes = [];
