@@ -64,5 +64,8 @@
   },
   "1.4.24": {
     "en": "Give the timed PIN pilot paced read-only retries when setup or cleanup misses the lock's confirmation."
+  },
+  "1.4.25": {
+    "en": "Recheck timed schedule writes separately and report the lock's schedule read-back."
   }
 }

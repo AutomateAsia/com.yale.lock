@@ -5,7 +5,7 @@ const YaleLockDevice = require('../../lib/yale-lock-device');
 const { PinError, PIN_VERIFICATION_REQUIRED, PIN_VERIFIED_NAME_UNSAVED, UNVERIFIED_PIN, UNVERIFIED_REMOVAL, compareOccupiedPin, getSlotStatus,
   updateSlot, validatePin, verifyOccupiedPin } = require('../../lib/user-code');
 const { canSyncClock, diagnoseSchedules, syncClock, verifyClock } = require('../../lib/schedule-diagnostic');
-const { PILOT_SLOT, matchesSchedule, readPilotSchedule, writePilotSchedule } = require('../../lib/daily-schedule');
+const { PILOT_SLOT, PILOT_RECHECK_DELAYS_MS, matchesSchedule, readPilotSchedule, writePilotSchedule } = require('../../lib/daily-schedule');
 const { clockHealth, readLockHealth } = require('../../lib/lock-health');
 const { changeRecurringSchedule, inspectRecurringSchedule, parseRecurringWindow } = require('../../lib/recurring-access');
 
@@ -361,7 +361,8 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
           this.#lastPinWrite.result = 'verified';
         }
         attempt.phase = 'programming-schedule';
-        if (this.zwaveNode !== node || !await writePilotSchedule(node, dayField, pilot)) {
+        const observe = fields => Object.assign(attempt, fields);
+        if (this.zwaveNode !== node || !await writePilotSchedule(node, dayField, pilot, observe)) {
           throw new PinError('The lock did not return the requested access window.');
         }
         const ready = { ...pilot, state: 'ready' };
@@ -443,7 +444,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
 
   async #recheckPilotSlot(node, pin) {
     const userCode = node.CommandClass.COMMAND_CLASS_USER_CODE;
-    for (const delay of [2000, 4000, 4000]) {
+    for (const delay of PILOT_RECHECK_DELAYS_MS) {
       await new Promise(resolve => setTimeout(resolve, delay));
       if (this.zwaveNode !== node) return false;
       try {

@@ -1070,10 +1070,18 @@ test('timed PIN pilot programs and cleans up only the free test slot with exact 
 });
 
 test('an unverified schedule rolls back the temporary PIN and leaves slot 1 occupied', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { device, writes, schedule } = await simulateTimedPinPilot(t);
   schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_SET = async () => { throw new Error('Schedule not accepted'); };
-  await assert.rejects(device.startTimedPinPilot('004207'), /Slot 20 was cleared/);
+  const start = assert.rejects(device.startTimedPinPilot('004207'), /Slot 20 was cleared/);
+  for (const delay of [2000, 4000, 4000]) {
+    await new Promise(setImmediate);
+    t.mock.timers.tick(delay);
+  }
+  await start;
   assert.equal(device.getPinDiagnostics().pilot.phase, 'programming-schedule');
+  assert.equal(device.getPinDiagnostics().pilot.scheduleSend, 'send-error');
+  assert.equal(device.getPinDiagnostics().pilot.scheduleRead, 'empty');
   assert.equal(device.getPinDiagnostics().pilot.cleanup, 'cleared');
   assert.deepEqual(writes, ['Occupied', 'Available (not set)']);
   assert.equal(await device.getHouseholdSlotStatus(20), 'free');

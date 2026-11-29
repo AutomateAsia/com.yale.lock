@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const { diagnoseSchedules, syncClock } = require('../lib/schedule-diagnostic');
-const { readUserSchedule } = require('../lib/daily-schedule');
+const { readUserSchedule, writePilotSchedule } = require('../lib/daily-schedule');
 
 test('reads the schedule for the requested household slot only', async () => {
   const schedule = Object.assign(new EventEmitter(), {
@@ -34,6 +34,37 @@ test('pilot schedule reads only slot 20 and checks the returned schedule identif
   const unknown = await diagnoseSchedules(nodeWith(schedule), 5, 'pilot-schedule');
   assert.equal(unknown.schedule.reason, 'unexpected-report');
   assert.doesNotMatch(JSON.stringify(unknown), /1421/);
+});
+
+test('the pilot schedule waits for exact slot 20 read-back without sending another schedule write', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const startAt = Date.parse('2026-11-29T22:30:00Z');
+  let saved;
+  let writes = 0;
+  let reads = 0;
+  const trace = {};
+  const schedule = Object.assign(new EventEmitter(), {
+    async SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_SET(fields) {
+      assert.deepEqual(fields, { 'User Identifier': 20, 'Schedule Slot ID': 1, 'Set Action': 1,
+        'Week Day Bitmask': 1, 'Start Hour': 22, 'Start Minute': 30, 'Duration Hour': 0, 'Duration Minute': 3 });
+      writes += 1;
+      saved = fields;
+    },
+    async SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET(fields) {
+      assert.deepEqual(fields, { 'User Identifier': 20, 'Schedule Slot ID': 1 });
+      reads += 1;
+      return reads < 3 ? { ...fields, 'Week Day Bitmask': 0 } : saved;
+    },
+  });
+  const writing = writePilotSchedule(nodeWith(schedule), 'Week Day Bitmask', { startAt, endAt: startAt + 180000 },
+    fields => Object.assign(trace, fields));
+  await new Promise(setImmediate);
+  assert.equal(trace.scheduleRead, 'empty');
+  t.mock.timers.tick(2000);
+  assert.equal(await writing, true);
+  assert.equal(trace.scheduleSend, 'submitted');
+  assert.equal(trace.scheduleRead, 'matches');
+  assert.equal(writes, 1);
 });
 
 const COUNT_GET = 'SCHEDULE_ENTRY_TYPE_SUPPORTED_GET';
