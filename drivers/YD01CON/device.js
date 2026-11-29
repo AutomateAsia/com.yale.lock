@@ -1,7 +1,7 @@
 'use strict';
 
 const YaleLockDevice = require('../../lib/yale-lock-device');
-const { PinError, getSlotStatus, updateSlot } = require('../../lib/user-code');
+const { PinError, UNVERIFIED_PIN, getSlotStatus, updateSlot, verifyOccupiedPin } = require('../../lib/user-code');
 const { canSyncClock, diagnoseSchedules, syncClock, verifyClock } = require('../../lib/schedule-diagnostic');
 
 const AUTO_SYNC_KEY = 'automaticClockSync';
@@ -60,16 +60,34 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     if (label && label === pin) throw new PinError('Enter a name that differs from the PIN.');
 
     return this.#useNode(async node => {
-      const status = await updateSlot(node?.CommandClass.COMMAND_CLASS_USER_CODE, action, slot, pin);
+      const status = await updateSlot(node?.CommandClass.COMMAND_CLASS_USER_CODE, action, slot, pin, undefined,
+        { followUpRead: Boolean(label) });
       try {
         if (action === 'add' || label !== undefined) await this.#saveHouseholdSlotName(slot, label ?? '');
       } catch {
-        const message = action === 'remove'
-          ? 'The lock confirmed removal. Homey could not clear the saved name.'
+        const message = action === 'remove' ? 'The lock confirmed removal. Homey could not clear the saved name.'
           : 'The lock confirmed the PIN. Homey could not save the name. Use Save name to try again.';
         throw new PinError(message, status);
       }
       return status;
+    });
+  }
+
+  async verifyHouseholdPinAndSaveName(slot, pin, name) {
+    const label = normalizeName(name);
+    if (!label || label === pin) throw new PinError('Enter a name that differs from the PIN.');
+    return this.#useNode(async node => {
+      try {
+        await verifyOccupiedPin(node?.CommandClass.COMMAND_CLASS_USER_CODE, slot, pin);
+      } catch {
+        throw new PinError(UNVERIFIED_PIN);
+      }
+      try {
+        await this.#saveHouseholdSlotName(slot, label);
+      } catch {
+        throw new PinError('The lock confirmed the PIN. Homey could not save the name. Use Save name to try again.', 'occupied');
+      }
+      return 'occupied';
     });
   }
 

@@ -29,6 +29,7 @@ async function onHomeyReady(Homey) {
   const filters = ['all', 'occupied', 'free'];
   const slots = new Map();
   const namesByLock = new Map();
+  const nameDraftsByLock = new Map();
   const clockMaintenanceByLock = new Map();
   let selected = null;
   let filter = 'all';
@@ -72,7 +73,7 @@ async function onHomeyReady(Homey) {
   function resetEditor() {
     replacing = false;
     pin.value = '';
-    name.value = slots.get(selected)?.name ?? '';
+    name.value = nameDraftsByLock.get(lock.value)?.get(selected) ?? slots.get(selected)?.name ?? '';
   }
 
   function resetSlots() {
@@ -202,6 +203,8 @@ async function onHomeyReady(Homey) {
       slot.name = slot.status === 'occupied' && typeof result.name === 'string' ? result.name : '';
       namesByLock.get(lock.value)[number] = slot.name;
     }
+    const drafts = nameDraftsByLock.get(lock.value);
+    if (slot.status === 'occupied' && slot.name === drafts.get(number)) drafts.delete(number);
     if (number === selected) resetEditor();
     render();
   }
@@ -276,7 +279,14 @@ async function onHomeyReady(Homey) {
     render();
     try {
       const error = await readStatus(selected);
-      feedback.textContent = error || `The lock reports this slot is ${labels[slots.get(selected).status].toLowerCase()}.`;
+      const status = slots.get(selected).status;
+      const hasDraft = nameDraftsByLock.get(lock.value).has(selected);
+      if (error) feedback.textContent = error;
+      else if (hasDraft && status === 'occupied') {
+        feedback.textContent = 'This slot is occupied. Test the PIN with the door open, then choose Save name to keep your draft.';
+      } else {
+        feedback.textContent = `The lock reports this slot is ${labels[status].toLowerCase()}.`;
+      }
     } finally {
       busy = false;
       render();
@@ -297,11 +307,17 @@ async function onHomeyReady(Homey) {
     replace.focus();
   });
 
+  async function writeSlot(request) {
+    const { proof } = await authorize('write');
+    return api('/household-pins', { lock: lock.value, proof, ...request });
+  }
+
   async function changeSlot(action) {
     const slot = selected;
     const renaming = action === 'rename';
     const targetStatus = action === 'remove' ? 'free' : 'occupied';
     const request = { operation: renaming ? 'rename' : 'update', slot };
+    const drafts = nameDraftsByLock.get(lock.value);
     let focusAfter = selection;
     if (!renaming) request.action = action;
     if (action !== 'remove') request.name = name.value.trim();
@@ -316,27 +332,33 @@ async function onHomeyReady(Homey) {
         focusAfter = pin;
         return;
       }
+      if (request.name !== undefined && request.name !== request.pin) drafts.set(slot, request.name);
       feedback.textContent = renaming ? 'Saving name…' : `Waiting for the lock to confirm slot ${slot}…`;
-      const { proof } = await authorize('write');
-      const result = await api('/household-pins', { lock: lock.value, proof, ...request });
+      let result = await writeSlot(request);
+      if (result.code === 'pin-verification-required' && request.name && request.pin) {
+        feedback.textContent = 'Checking the PIN once more so Homey can save the name…';
+        result = await writeSlot({ operation: 'verify-pin-name', slot, pin: request.pin, name: request.name });
+      }
       if (!result.error && result.status !== targetStatus) throw new Error();
+      if (!result.error) drafts.delete(slot);
       if (filter !== 'all' && filter !== result.status) filter = 'all';
       showState(slot, result);
       if (result.error) {
-        if (result.status === 'occupied' && request.name) name.value = request.name;
-        feedback.textContent = result.error;
+        feedback.textContent = drafts.get(slot) ? `${result.error} Your name draft is kept in this tab.` : result.error;
       } else if (renaming) {
         feedback.textContent = request.name ? 'Name saved.' : 'Name cleared.';
       } else if (action === 'remove') {
         feedback.textContent = 'The lock reports this slot is free. Test the old PIN with the door open.';
       } else {
-        feedback.textContent = 'The lock confirmed the PIN. Test it at the keypad with the door open.';
+        feedback.textContent = result.name ? 'PIN verified and name saved. Test at the keypad with the door open.'
+          : 'PIN verified. Test at the keypad with the door open.';
       }
     } catch {
       if (!renaming) showState(slot, {});
       feedback.textContent = renaming
         ? 'Homey could not verify that the name was saved. Check the slot and try again.'
         : 'Homey could not verify the change. Check the slot and test at the keypad with the door open.';
+      if (drafts.get(slot)) feedback.textContent += ' Your name draft is kept in this tab.';
     } finally {
       delete request.pin;
       busy = false;
@@ -477,6 +499,7 @@ async function onHomeyReady(Homey) {
     }
     for (const entry of result.locks) {
       namesByLock.set(entry.id, { ...entry.slotNames });
+      nameDraftsByLock.set(entry.id, new Map());
       clockMaintenanceByLock.set(entry.id, entry.clockMaintenance);
       const option = document.createElement('option');
       option.value = entry.id;

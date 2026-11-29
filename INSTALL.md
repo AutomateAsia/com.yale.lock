@@ -1,6 +1,6 @@
 # Yale Digital Lock household PINs
 
-Development build 1.4.12 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
+Development build 1.4.13 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
 
 **Validation status.** A Homey Pro accepted a same-ID update from 1.4.7 to 1.4.8 and retained its paired YD-01-CON and saved Flow definitions. Version 1.4.9 adds automated tests for uncertain lock reports, delayed startup replies and independent PIN settings sessions. Confirm real PIN writes at the keypad with the door open.
 

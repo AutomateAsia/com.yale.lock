@@ -145,8 +145,18 @@ test('redacts transport failures and leaves a failed preflight read without a wr
   assert.equal(unreadable.listenerCount('report'), 0);
 
   const unwritable = lock(async () => report(7, 0), fail);
-  await assert.rejects(updateSlot(unwritable, 'add', 7, PIN), { message: UNVERIFIED_PIN, status: 'unknown' });
+  await assert.rejects(updateSlot(unwritable, 'add', 7, PIN, 5), { message: UNVERIFIED_PIN, status: 'unknown' });
   assert.equal(unwritable.listenerCount('report'), 0);
+});
+
+test('verifies an applied PIN when the SET reply is lost', async () => {
+  let writes = 0;
+  const userCode = lock(async () => writes ? report(7, 1, Buffer.from(PIN)) : report(7, 0), async () => {
+    writes += 1;
+    throw new Error('Lost write reply');
+  });
+  assert.equal(await updateSlot(userCode, 'add', 7, PIN, 5), 'occupied');
+  assert.equal(writes, 1);
 });
 
 test('ignores a report from before the requested read and times out on a wrong slot', async () => {

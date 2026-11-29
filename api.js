@@ -14,6 +14,7 @@ async function slotResponse(device, slot, operation, fallback) {
     response = error instanceof PinError
       ? { status: error.status, error: error.message }
       : { status: 'unknown', error: fallback };
+    if (error instanceof PinError && error.code) response.code = error.code;
   }
   const name = response.status === 'occupied' ? device.getHouseholdSlotName(slot) : '';
   if (name) response.name = name;
@@ -29,7 +30,7 @@ module.exports = {
 
   async manageHouseholdPins({ homey, body }) {
     const operation = body?.operation;
-    const scope = ['update', 'rename', 'sync-clock', 'set-clock-maintenance'].includes(operation) ? 'write' : 'read';
+    const scope = ['update', 'rename', 'verify-pin-name', 'sync-clock', 'set-clock-maintenance'].includes(operation) ? 'write' : 'read';
     if (!claimGrant(homey.settings, body?.proof, scope)) {
       return { code: 'pin-session-expired', error: 'This PIN session is no longer valid. Try again from Yale Digital Lock app settings.' };
     }
@@ -56,6 +57,8 @@ module.exports = {
       () => device.updateHouseholdSlot(body.action, slot, body.pin, body.name),
       body.action === 'remove' ? UNVERIFIED_REMOVAL : UNVERIFIED_PIN,
     );
+    if (operation === 'verify-pin-name') return slotResponse(device, slot,
+      () => device.verifyHouseholdPinAndSaveName(slot, body.pin, body.name), UNVERIFIED_PIN);
     if (operation === 'timed') {
       try {
         const result = await device.checkTimedAccess(body.probe);

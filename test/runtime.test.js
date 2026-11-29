@@ -208,7 +208,7 @@ async function pinManager(...devices) {
   const { locks } = await call('/household-pins', { operation: 'list', proof: read.proof });
   return async (operation, data, index = 0) => {
     let proof = read.proof;
-    if (operation === 'update' || operation === 'rename') {
+    if (operation === 'update' || operation === 'rename' || operation === 'verify-pin-name') {
       const write = await call('/household-pins/session', { scope: 'write' });
       settings.set(write.settingKey, write.grant);
       proof = write.proof;
@@ -269,9 +269,15 @@ test('app settings serialize reads and writes per lock and never store or send e
   assert.deepEqual(await manage('update', { action: 'replace', slot: 7, pin: '006307' }), {
     status: 'occupied',
   });
-  userCode.USER_CODE_SET = async () => { throw new Error('Frame contained 004207'); };
+  const getCode = userCode.USER_CODE_GET;
+  let radioFailed = false;
+  userCode.USER_CODE_SET = async () => { radioFailed = true; throw new Error('Frame contained 004207'); };
+  userCode.USER_CODE_GET = async fields => {
+    if (radioFailed) throw new Error('No verification reply');
+    return getCode(fields);
+  };
   assert.deepEqual(await manage('update', { action: 'replace', slot: 7, pin: '004207' }), {
-    status: 'unknown', error: UNVERIFIED_PIN,
+    status: 'unknown', error: UNVERIFIED_PIN, code: 'pin-verification-required',
   });
   assert.deepEqual(device.writes, []);
   assert.deepEqual(device.logs, []);
@@ -297,6 +303,8 @@ test('PIN API requires a fresh app-settings grant to write and consumes it befor
   const change = { operation: 'update', lock: locks[0].id, action: 'add', slot: 9, pin: '007936' };
   assert.equal((await call('/household-pins', { ...change, proof: read.proof })).code, 'pin-session-expired');
   assert.equal((await call('/household-pins', { ...change, operation: 'rename', name: 'Alex', proof: read.proof })).code,
+    'pin-session-expired');
+  assert.equal((await call('/household-pins', { ...change, operation: 'verify-pin-name', name: 'Alex', proof: read.proof })).code,
     'pin-session-expired');
   assert.equal((await call('/household-pins', { operation: 'sync-clock', lock: change.lock, proof: read.proof })).code,
     'pin-session-expired');
@@ -464,6 +472,63 @@ test('the settings form lists all slot states and adds, replaces and removes fro
   assert.equal(buttons[6].attributes['aria-label'], 'Slot 7, Free');
   assert.equal(await device.getHouseholdSlotStatus(1), 'occupied');
   assert.doesNotMatch(element('message').textContent, /004207|006307|003501/);
+});
+
+test('the settings page saves the name after a separate exact PIN check, with one radio write', async () => {
+  const userCode = workingUserCode();
+  const getCode = userCode.USER_CODE_GET;
+  const setCode = userCode.USER_CODE_SET;
+  let writes = 0;
+  let miss = false;
+  userCode.USER_CODE_SET = async fields => { writes += 1; miss = true; await setCode(fields); };
+  userCode.USER_CODE_GET = async fields => {
+    if (miss) { miss = false; throw new Error('First read after writing missed'); }
+    return getCode(fields);
+  };
+  const { device } = simulate('YD01CON', { userCode });
+  await device.onInit();
+  const { call, settings } = appSettings([device]);
+  const element = await renderForm(call, undefined, settings);
+  const slot = element('slots').children[1];
+  slot.fire('click');
+  await element('check').fire('click');
+  element('name').value = 'Alex';
+  element('pin').value = '001408';
+  await element('pin-form').fire('submit');
+  assert.equal(writes, 1);
+  assert.equal(slot.attributes['aria-label'], 'Slot 2, Alex, Occupied');
+  assert.match(element('feedback').textContent, /PIN verified and name saved/);
+  assert.equal(element('pin').value, '');
+  assert.doesNotMatch(JSON.stringify(device.writes), /001408/);
+  const nextSession = await pinManager(device);
+  assert.deepEqual(await nextSession('status', { slot: 2 }), { status: 'occupied', name: 'Alex' });
+});
+
+test('the settings page keeps a name draft across a lost response, slot recheck and rename', async () => {
+  const { device } = simulate('YD01CON', { userCode: workingUserCode() });
+  await device.onInit();
+  const { call, settings } = appSettings([device]);
+  const element = await renderForm(async (path, request) => {
+    if (request.operation === 'update') {
+      await call(path, { ...request, name: '' });
+      throw new Error('Lost response');
+    }
+    return call(path, request);
+  }, undefined, settings);
+  const slot = element('slots').children[1];
+  slot.fire('click');
+  await element('check').fire('click');
+  element('name').value = 'Guest';
+  element('pin').value = '002408';
+  await element('pin-form').fire('submit');
+  assert.match(element('feedback').textContent, /name draft is kept/);
+  assert.equal(element('pin').value, '');
+  await element('check').fire('click');
+  assert.equal(element('name').value, 'Guest');
+  assert.equal(slot.attributes['aria-label'], 'Slot 2, Occupied');
+  await element('pin-form').fire('submit');
+  assert.equal(slot.attributes['aria-label'], 'Slot 2, Guest, Occupied');
+  assert.equal(element('feedback').textContent, 'Name saved.');
 });
 
 test('the settings form leaves unread slots disabled for edits and obeys a cancelled removal', async () => {
