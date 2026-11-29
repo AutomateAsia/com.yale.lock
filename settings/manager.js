@@ -20,6 +20,7 @@ async function onHomeyReady(Homey) {
   const feedback = get('feedback');
   const timedCheck = get('timed-check');
   const timedResult = get('timed-result');
+  const clockSync = get('clock-sync');
   const labels = { unchecked: 'To check', occupied: 'Occupied', free: 'Free', unknown: 'Unknown', unavailable: 'Unavailable' };
   const rows = { unchecked: 'Check slot to see status', occupied: 'No name', free: 'Available for a new PIN', unknown: 'Check again', unavailable: 'Slot unavailable' };
   const filters = ['all', 'occupied', 'free'];
@@ -168,7 +169,7 @@ async function onHomeyReady(Homey) {
     renderEditor();
     scan.textContent = scanning ? 'Stop checking' : 'Check all slots';
     scan.disabled = busy && (!scanning || stopScan);
-    lock.disabled = timedCheck.disabled = busy;
+    lock.disabled = timedCheck.disabled = clockSync.disabled = busy;
   }
 
   function showState(number, result) {
@@ -337,6 +338,7 @@ async function onHomeyReady(Homey) {
     if (busy) return;
     busy = true;
     pin.value = '';
+    clockSync.hidden = true;
     timedResult.textContent = 'Reading the lock’s schedule capabilities and clock…';
     render();
     try {
@@ -362,7 +364,8 @@ async function onHomeyReady(Homey) {
       }
       const clock = await read('timed', { probe: 'clock' });
       const describe = reply => reply.error ?? reply.lockClock.value ?? reasonLabels[reply.lockClock.reason] ?? statusLabels[reply.lockClock.state];
-      lines.push(`Lock clock — ${describe(clock)}`);
+      lines.push(`Lock clock (UTC) — ${describe(clock)}`);
+      clockSync.hidden = !result.clockSyncAvailable || clock.lockClock?.state !== 'reported';
       if (clock.lockClock?.state !== 'reported') {
         const time = await read('timed', { probe: 'time' });
         const date = await read('timed', { probe: 'date' });
@@ -377,6 +380,28 @@ async function onHomeyReady(Homey) {
     }
   });
 
+  clockSync.addEventListener('click', async () => {
+    if (busy || clockSync.hidden) return;
+    busy = true;
+    pin.value = '';
+    render();
+    try {
+      if (!await confirm('Set the lock clock from Homey? This can shift any timed access rules already stored on the lock.')) return;
+      timedResult.textContent = 'Checking and synchronising the lock clock…';
+      const { proof } = await authorize('write');
+      const result = await api('/household-pins', { operation: 'sync-clock', lock: lock.value, proof });
+      if (!result.error && !['current', 'synchronised'].includes(result.status)) throw new Error();
+      const description = result.error ?? (result.status === 'current' ? 'Lock clock already matches Homey.' : 'Lock clock verified after synchronisation.');
+      const clock = result.lockClock?.value;
+      timedResult.textContent = clock ? `${description}\nLock clock (UTC) — ${clock}` : description;
+    } catch {
+      timedResult.textContent = 'Homey could not verify the clock change. Check timed access to read the clock again.';
+    } finally {
+      busy = false;
+      render();
+    }
+  });
+
   lock.addEventListener('change', () => {
     selected = null;
     resetSlots();
@@ -384,10 +409,12 @@ async function onHomeyReady(Homey) {
     resetEditor();
     message.textContent = 'Check the lock to see which slots are in use.';
     feedback.textContent = timedResult.textContent = '';
+    clockSync.hidden = true;
     render();
   });
 
   window.addEventListener('pagehide', () => { stopScan = true; });
+  clockSync.hidden = true;
   render();
   Homey.ready();
   const connection = get('connection');

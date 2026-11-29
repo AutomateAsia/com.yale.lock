@@ -298,6 +298,8 @@ test('PIN API requires a fresh app-settings grant to write and consumes it befor
   assert.equal((await call('/household-pins', { ...change, proof: read.proof })).code, 'pin-session-expired');
   assert.equal((await call('/household-pins', { ...change, operation: 'rename', name: 'Alex', proof: read.proof })).code,
     'pin-session-expired');
+  assert.equal((await call('/household-pins', { operation: 'sync-clock', lock: change.lock, proof: read.proof })).code,
+    'pin-session-expired');
   const write = await call('/household-pins/session', { scope: 'write' });
   const request = { ...change, proof: write.proof };
   assert.equal((await call('/household-pins', request)).code, 'pin-session-expired');
@@ -529,5 +531,31 @@ test('timed access button shows the read-only driver result without asking for a
   await element('timed-check').fire('click');
   assert.match(element('timed-result').textContent, /Weekday — 0 slots per PIN/);
   assert.match(element('timed-result').textContent, /Daily repeating — 7 slots per PIN/);
-  assert.match(element('timed-result').textContent, /Lock clock — Unavailable/);
+  assert.match(element('timed-result').textContent, /Lock clock \(UTC\) — Unavailable/);
+  assert.equal(element('clock-sync').hidden, true);
+});
+
+test('clock sync requires an explicit confirmation and shows the lock’s verified UTC clock', async () => {
+  const { device } = simulate('YD01CON');
+  await device.onInit();
+  Object.assign(device.zwaveNode, { manufacturerId: 297, productTypeId: 7, productId: 1 });
+  let time = { Year: 2000, Month: 1, Day: 4, 'Hour UTC': 10, 'Minute UTC': 25, 'Second UTC': 15 };
+  let writes = 0;
+  device.zwaveNode.CommandClass.COMMAND_CLASS_TIME_PARAMETERS = Object.assign(new EventEmitter(), {
+    async TIME_PARAMETERS_GET() { return time; },
+    async TIME_PARAMETERS_SET(fields) { time = fields; writes += 1; },
+  });
+  const { call, settings } = appSettings([device]);
+  let accepted = false;
+  const element = await renderForm(call, async () => accepted, settings);
+  assert.equal(element('clock-sync').hidden, true);
+  await element('timed-check').fire('click');
+  assert.match(element('timed-result').textContent, /2000-01-04 10:25:15/);
+  assert.equal(element('clock-sync').hidden, false);
+  await element('clock-sync').fire('click');
+  assert.equal(writes, 0);
+  accepted = true;
+  await element('clock-sync').fire('click');
+  assert.equal(writes, 1);
+  assert.match(element('timed-result').textContent, /Lock clock verified after synchronisation/);
 });

@@ -22,5 +22,8 @@
   },
   "1.4.10": {
     "en": "Run separate read-only checks for the lock’s schedule support, date and clock."
+  },
+  "1.4.11": {
+    "en": "Read the lock’s UTC clock and verify a manual clock sync on the supported Keyless Connected module."
   }
 }

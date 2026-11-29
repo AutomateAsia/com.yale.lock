@@ -29,7 +29,7 @@ module.exports = {
 
   async manageHouseholdPins({ homey, body }) {
     const operation = body?.operation;
-    const scope = operation === 'update' || operation === 'rename' ? 'write' : 'read';
+    const scope = ['update', 'rename', 'sync-clock'].includes(operation) ? 'write' : 'read';
     if (!claimGrant(homey.settings, body?.proof, scope)) {
       return { code: 'pin-session-expired', error: 'This PIN session is no longer valid. Try again from Yale Digital Lock app settings.' };
     }
@@ -61,6 +61,13 @@ module.exports = {
         return await device.checkTimedAccess(body.probe);
       } catch (error) {
         return { error: error instanceof PinError ? error.message : 'Homey could not check timed access.' };
+      }
+    }
+    if (operation === 'sync-clock') {
+      try {
+        return await device.syncTimedAccessClock();
+      } catch (error) {
+        return { error: error instanceof PinError ? error.message : 'Homey could not verify the clock change.' };
       }
     }
     return { error: 'Unknown household PIN operation.' };

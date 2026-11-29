@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
-const { diagnoseSchedules } = require('../lib/schedule-diagnostic');
+const { diagnoseSchedules, syncClock } = require('../lib/schedule-diagnostic');
 
 const COUNT_GET = 'SCHEDULE_ENTRY_TYPE_SUPPORTED_GET';
 const COUNT_REPORT = 'SCHEDULE_ENTRY_TYPE_SUPPORTED_REPORT';
@@ -46,6 +46,7 @@ test('only probes supported slot counts and clock and reports Homey command avai
     lockClock: { state: 'reported', value: '2026-11-29 18:30:04' },
     readWrite: { weekday: false, yearDay: false, dailyRepeating: true },
     enableCommand: true,
+    clockSyncAvailable: true,
   });
   assert.deepEqual(calls, [COUNT_GET, CLOCK_GET]);
   assert.equal(schedule.listenerCount('report'), 0);
@@ -127,4 +128,58 @@ test('Time and Date use their own requests and matching report shapes', async ()
   assert.deepEqual(await diagnoseSchedules(node, 10, 'time'), { lockClock: { state: 'reported', value: '20:15:02' } });
   assert.deepEqual(await diagnoseSchedules(node, 10, 'date'), { lockClock: { state: 'reported', value: '2026-11-29' } });
   assert.deepEqual(calls, ['time', 'date']);
+});
+
+test('decodes Homey’s Time Parameters UTC fields and its packed local time hour', async () => {
+  const clock = Object.assign(new EventEmitter(), {
+    async [CLOCK_GET]() {
+      return { Year: 2000, Month: 1, Day: 4, 'Hour UTC': 10, 'Minute UTC (Raw)': [25], 'Second UTC': 15 };
+    },
+  });
+  const split = Object.assign(new EventEmitter(), {
+    async TIME_GET() { return { 'Properties1 (Raw)': [10], 'Minute Local Time': 25, 'Second Local Time': 15 }; },
+  });
+  const node = nodeWith(undefined, clock);
+  node.CommandClass.COMMAND_CLASS_TIME = split;
+  assert.deepEqual(await diagnoseSchedules(node, 10, 'clock'), { lockClock: { state: 'reported', value: '2000-01-04 10:25:15' } });
+  assert.deepEqual(await diagnoseSchedules(node, 10, 'time'), { lockClock: { state: 'reported', value: '10:25:15' } });
+
+  split.TIME_GET = async () => ({ Properties1: { 'Hour Local Time': 10, 'RTC Failure': 1 }, 'Minute Local Time': 25, 'Second Local Time': 15 });
+  assert.equal((await diagnoseSchedules(node, 5, 'time')).lockClock.reason, 'unrecognised-report');
+});
+
+test('synchronises only the supported Yale fingerprint and verifies the exact UTC calendar fields', async () => {
+  const calls = [];
+  let report = { Year: 2000, Month: 1, Day: 4, 'Hour UTC': 10, 'Minute UTC': 25, 'Second UTC': 15 };
+  const clock = Object.assign(new EventEmitter(), {
+    async [CLOCK_GET]() { calls.push('read'); return report; },
+    async TIME_PARAMETERS_SET(time) { calls.push('write'); report = time; },
+  });
+  const node = nodeWith(undefined, clock);
+  assert.match((await syncClock({ ...node, productId: 0 }, 10)).error, /unavailable/);
+  assert.deepEqual(calls, []);
+  const result = await syncClock(node, 10);
+  assert.equal(result.status, 'synchronised');
+  assert.deepEqual(calls, ['read', 'write', 'read']);
+  assert.deepEqual(Object.keys(report), ['Year', 'Month', 'Day', 'Hour UTC', 'Minute UTC', 'Second UTC']);
+  assert.ok(Math.abs(Date.parse(result.lockClock.value.replace(' ', 'T') + 'Z') - Date.now()) < 3_000);
+  assert.equal((await syncClock(node, 10)).status, 'current');
+  assert.deepEqual(calls, ['read', 'write', 'read', 'read']);
+});
+
+test('requires a valid clock before writing and never retries an unverified write', async () => {
+  let writes = 0;
+  const clock = Object.assign(new EventEmitter(), {
+    async [CLOCK_GET]() { return undefined; },
+    async TIME_PARAMETERS_SET() { writes += 1; throw new Error('private transport detail'); },
+  });
+  const node = nodeWith(undefined, clock);
+  assert.match((await syncClock(node, 5)).error, /needs a readable lock clock/);
+  assert.equal(writes, 0);
+  clock[CLOCK_GET] = async () => ({ Year: 2000, Month: 1, Day: 4, Hour: 10, Minute: 25, Second: 15 });
+  const result = await syncClock(node, 10);
+  assert.equal(result.status, 'unverified');
+  assert.equal(result.lockClock.value, '2000-01-04 10:25:15');
+  assert.doesNotMatch(JSON.stringify(result), /private transport detail/);
+  assert.equal(writes, 1);
 });

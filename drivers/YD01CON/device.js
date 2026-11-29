@@ -2,7 +2,7 @@
 
 const YaleLockDevice = require('../../lib/yale-lock-device');
 const { PinError, getSlotStatus, updateSlot } = require('../../lib/user-code');
-const { diagnoseSchedules } = require('../../lib/schedule-diagnostic');
+const { diagnoseSchedules, syncClock } = require('../../lib/schedule-diagnostic');
 
 function normalizeName(name) {
   if (typeof name !== 'string' || name.length > 48 || /[\p{Cc}\u2028\u2029]/u.test(name)) {
@@ -65,6 +65,10 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
 
   async checkTimedAccess(probe) {
     return this.#useNode(node => diagnoseSchedules(node, undefined, probe));
+  }
+
+  async syncTimedAccessClock() {
+    return this.#useNode(syncClock);
   }
 
   async #saveHouseholdSlotName(slot, name) {
