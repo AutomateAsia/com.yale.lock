@@ -55,5 +55,8 @@
   },
   "1.4.21": {
     "en": "Use the Homey User Code status for clearing a single keypad PIN and verify the slot afterwards."
+  },
+  "1.4.22": {
+    "en": "Automatically recheck the lock after an Add, Replace or Remove misses its first confirmation."
   }
 }

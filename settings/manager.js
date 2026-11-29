@@ -486,6 +486,26 @@ async function onHomeyReady(Homey) {
     return api('/household-pins', { lock: lock.value, proof, ...request });
   }
 
+  async function updateAndRecheck(request, showProgress) {
+    const { proof } = await authorize('write');
+    const lockId = lock.value;
+    let result;
+    try {
+      result = await api('/household-pins', { ...request, lock: lockId, proof, recheck: true });
+    } catch {
+      // A lost response can leave the original write in progress on Homey.
+    }
+    if (result && result.code !== 'pin-verification-required') return result;
+
+    showProgress();
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      const result = await writeSlot({ operation: 'recheck-pin-update', slot: request.slot, pin: request.pin, receipt: proof });
+      if (result.code !== 'pin-recheck-waiting') return result;
+    }
+    throw new Error('The follow-up PIN check timed out.');
+  }
+
   async function comparePin() {
     const request = { operation: 'compare-pin', slot: selected, pin: pin.value };
     const checkingReplacement = Boolean(replacementState);
@@ -558,12 +578,11 @@ async function onHomeyReady(Homey) {
         }
         feedback.textContent = renaming ? 'Saving name…' : `Waiting for the lock to confirm slot ${slot}…`;
       }
-      let result = await writeSlot(request);
-      if (result.code === 'pin-verification-required' && request.name && request.pin) {
-        if (action === 'replace') replacementDetail.textContent = 'Homey is reading the slot again to confirm the new PIN.';
-        else feedback.textContent = 'Checking the PIN once more so Homey can save the name…';
-        result = await writeSlot({ operation: 'verify-pin-name', slot, pin: request.pin, name: request.name });
-      }
+      const result = renaming ? await writeSlot(request) : await updateAndRecheck(request, () => {
+        const message = `Reading slot ${slot} again to confirm the change…`;
+        if (action === 'replace') replacementDetail.textContent = message;
+        else feedback.textContent = message;
+      });
       if (!result.error && result.status !== targetStatus) throw new Error();
       if (!result.error) drafts.delete(slot);
       if (filter !== 'all' && filter !== result.status) filter = 'all';

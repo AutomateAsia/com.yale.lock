@@ -306,6 +306,8 @@ test('PIN API requires a fresh app-settings grant to write and consumes it befor
     'pin-session-expired');
   assert.equal((await call('/household-pins', { ...change, operation: 'verify-pin-name', name: 'Alex', proof: read.proof })).code,
     'pin-session-expired');
+  assert.equal((await call('/household-pins', { ...change, operation: 'recheck-pin-update', proof: read.proof })).code,
+    'pin-session-expired');
   assert.equal((await call('/household-pins', { ...change, operation: 'compare-pin', proof: read.proof })).code,
     'pin-session-expired');
   assert.equal((await call('/household-pins', { operation: 'sync-clock', lock: change.lock, proof: read.proof })).code,
@@ -452,6 +454,7 @@ async function renderForm(call, confirm = async () => true, settings = new Map()
   const onHomeyReady = runInNewContext(script + '\nonHomeyReady;', {
     document: { getElementById: id => elements.get(id), createElement: () => new Element() },
     window: Object.assign(new Element(), { matchMedia: () => ({ matches: false }) }),
+    setTimeout: callback => queueMicrotask(callback),
   });
   await onHomeyReady({
     ready() {},
@@ -548,7 +551,7 @@ test('the settings form lists all slot states and adds, replaces and removes fro
   assert.doesNotMatch(element('message').textContent, /004207|006307|003501/);
 });
 
-test('a lost replacement response offers a private read-only check without sending a second PIN write', async () => {
+test('when the automatic replacement check is inconclusive, the PIN can still be checked privately', async () => {
   const userCode = workingUserCode();
   const setCode = userCode.USER_CODE_SET;
   let writes = 0;
@@ -557,6 +560,7 @@ test('a lost replacement response offers a private read-only check without sendi
   await device.onInit();
   const { call, settings } = appSettings([device]);
   const element = await renderForm(async (path, request) => {
+    if (request.operation === 'recheck-pin-update') return { status: 'unknown', error: UNVERIFIED_PIN };
     const result = await call(path, request);
     if (request.operation === 'update') throw new Error('Lost response');
     return result;
@@ -585,6 +589,63 @@ test('a lost replacement response offers a private read-only check without sendi
   assert.deepEqual(device.logs, []);
 });
 
+test('the automatic check waits for a write that outlasts its app-settings request', async () => {
+  const userCode = workingUserCode();
+  const setCode = userCode.USER_CODE_SET;
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let writes = 0;
+  userCode.USER_CODE_SET = async fields => {
+    writes += 1;
+    entered.resolve();
+    await release.promise;
+    return setCode(fields);
+  };
+  const { device } = simulate('YD01CON', { userCode });
+  await device.onInit();
+  const { call, settings } = appSettings([device]);
+  let update;
+  async function intercept(path, request) {
+    if (request.operation === 'update') {
+      update = call(path, request);
+      await entered.promise;
+      throw new Error('App settings lost the reply');
+    }
+    const result = await call(path, request);
+    if (result.code === 'pin-recheck-waiting') {
+      release.resolve();
+      await update;
+    }
+    return result;
+  }
+  const element = await renderForm(intercept, undefined, settings);
+  element('slots').children[1].fire('click');
+  await element('check').fire('click');
+  element('pin').value = '006307';
+  await element('pin-form').fire('submit');
+  assert.equal(writes, 1);
+  assert.equal(element('slot-number').textContent, 'Slot 2 · Occupied');
+  assert.match(element('feedback').textContent, /PIN verified/);
+});
+
+test('a follow-up read requires the same slot, authorization receipt and PIN from the original change', async () => {
+  const userCode = workingUserCode();
+  const getCode = userCode.USER_CODE_GET;
+  let reads = 0;
+  userCode.USER_CODE_GET = async fields => { reads += 1; return getCode(fields); };
+  const { device } = simulate('YD01CON', { userCode });
+  await device.onInit();
+  await device.updateHouseholdSlot('add', 2, '006307', '', 'original-proof');
+  const before = reads;
+  await assert.rejects(device.recheckHouseholdSlot(1, '006307', 'original-proof'), /recent PIN change/);
+  await assert.rejects(device.recheckHouseholdSlot(2, '006307', 'different-proof'), /recent PIN change/);
+  await assert.rejects(device.recheckHouseholdSlot(2, '006308', 'original-proof'), /could not verify/);
+  assert.equal(reads, before);
+  assert.equal(await device.recheckHouseholdSlot(2, '006307', 'original-proof'), 'occupied');
+  await assert.rejects(device.recheckHouseholdSlot(2, '006307', 'original-proof'), /recent PIN change/);
+  assert.equal(reads, before + 1);
+});
+
 test('the replacement result keeps an exact PIN match visible when Homey cannot save the name', async () => {
   const { device } = simulate('YD01CON', { userCode: workingUserCode() });
   await device.onInit();
@@ -602,21 +663,29 @@ test('the replacement result keeps an exact PIN match visible when Homey cannot 
   assert.equal(element('name').value, 'Family');
 });
 
-test('the settings page saves the name after a separate exact PIN check, with one radio write', async () => {
+test('Add, Replace and Remove recheck a missed reply, with one radio write per change', async () => {
   const userCode = workingUserCode();
   const getCode = userCode.USER_CODE_GET;
   const setCode = userCode.USER_CODE_SET;
   let writes = 0;
-  let miss = false;
-  userCode.USER_CODE_SET = async fields => { writes += 1; miss = true; await setCode(fields); };
+  let missedReads = 0;
+  userCode.USER_CODE_SET = async fields => { writes += 1; missedReads = 2; await setCode(fields); };
   userCode.USER_CODE_GET = async fields => {
-    if (miss) { miss = false; throw new Error('First read after writing missed'); }
+    if (missedReads > 0) { missedReads -= 1; throw new Error('Immediate read missed'); }
     return getCode(fields);
   };
   const { device } = simulate('YD01CON', { userCode });
   await device.onInit();
   const { call, settings } = appSettings([device]);
-  const element = await renderForm(call, undefined, settings);
+  const rechecked = [];
+  const element = await renderForm(async (path, request) => {
+    if (request.operation === 'recheck-pin-update') {
+      rechecked.push(request.slot);
+      const message = rechecked.length === 2 ? element('replacement-detail') : element('feedback');
+      assert.match(message.textContent, /Reading slot 2 again/);
+    }
+    return call(path, request);
+  }, undefined, settings);
   const slot = element('slots').children[1];
   slot.fire('click');
   await element('check').fire('click');
@@ -630,6 +699,19 @@ test('the settings page saves the name after a separate exact PIN check, with on
   assert.doesNotMatch(JSON.stringify(device.writes), /001408/);
   const nextSession = await pinManager(device);
   assert.deepEqual(await nextSession('status', { slot: 2 }), { status: 'occupied', name: 'Alex' });
+  element('replace').fire('click');
+  element('name').value = '';
+  element('pin').value = '003170';
+  await element('pin-form').fire('submit');
+  assert.equal(element('replacement-title').textContent, 'New PIN verified');
+  assert.equal(device.getHouseholdSlotName(2), '');
+  await nextSession('rename', { slot: 2, name: 'Alex' });
+  await element('remove').fire('click');
+  assert.match(element('feedback').textContent, /slot is free/);
+  assert.equal(device.getHouseholdSlotName(2), '');
+  assert.equal(writes, 3);
+  assert.deepEqual(rechecked, [2, 2, 2]);
+  assert.doesNotMatch(JSON.stringify({ settings: [...settings.values()], diagnostics: device.getPinDiagnostics(), logs: device.logs }), /001408|003170/);
 });
 
 test('the settings page keeps a name draft across a lost response, slot recheck and rename', async () => {
@@ -641,6 +723,7 @@ test('the settings page keeps a name draft across a lost response, slot recheck 
       await call(path, { ...request, name: '' });
       throw new Error('Lost response');
     }
+    if (request.operation === 'recheck-pin-update') throw new Error('Lost recheck response');
     return call(path, request);
   }, undefined, settings);
   const slot = element('slots').children[1];

@@ -1,7 +1,8 @@
 'use strict';
 
+const { createHmac, randomBytes, timingSafeEqual } = require('node:crypto');
 const YaleLockDevice = require('../../lib/yale-lock-device');
-const { PinError, PIN_VERIFICATION_REQUIRED, PIN_VERIFIED_NAME_UNSAVED, UNVERIFIED_PIN, compareOccupiedPin, getSlotStatus,
+const { PinError, PIN_VERIFICATION_REQUIRED, PIN_VERIFIED_NAME_UNSAVED, UNVERIFIED_PIN, UNVERIFIED_REMOVAL, compareOccupiedPin, getSlotStatus,
   updateSlot, validatePin, verifyOccupiedPin } = require('../../lib/user-code');
 const { canSyncClock, diagnoseSchedules, syncClock, verifyClock } = require('../../lib/schedule-diagnostic');
 const { PILOT_SLOT, matchesSchedule, readPilotSchedule, writePilotSchedule } = require('../../lib/daily-schedule');
@@ -20,6 +21,12 @@ const LOCK_HEALTH = 'verifiedLockHealth';
 // Enable after keypad enforcement, UK summer/winter time and clock recovery are verified on the exact module.
 const RECURRING_ACCESS_VALIDATED = false;
 const MINUTE = 60_000;
+const PIN_RECHECK_MS = 90_000;
+const pinRecheckKey = randomBytes(32);
+
+function pinDigest(pin) {
+  return createHmac('sha256', pinRecheckKey).update(pin).digest();
+}
 
 function normalizeName(name) {
   if (typeof name !== 'string' || name.length > 48 || /[\p{Cc}\u2028\u2029]/u.test(name)) {
@@ -36,6 +43,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
   #pilotPin;
   #pilotTimer;
   #lastPinWrite;
+  #pendingPinUpdate;
   #lastPilotAttempt;
   #nextPinComparison = 0;
 
@@ -47,6 +55,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
   onUninit() {
     this.#stopClockChecks();
     this.#forgetPilotPin();
+    this.#pendingPinUpdate = undefined;
     super.onUninit();
   }
 
@@ -124,22 +133,80 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     return names;
   }
 
-  async updateHouseholdSlot(action, slot, pin, name) {
+  async updateHouseholdSlot(action, slot, pin, name, receipt) {
     this.#assertOutsidePilot(slot);
     const label = action === 'remove' ? '' : name === undefined ? undefined : normalizeName(name);
     if (label && label === pin) throw new PinError('Enter a name that differs from the PIN.');
 
     return this.#useNode(async node => {
-      const status = await this.#writePin(node, action, slot, pin, undefined, Boolean(label));
-      try {
-        if (action === 'add' || label !== undefined) await this.#saveHouseholdSlotName(slot, label ?? '');
-      } catch {
-        const message = action === 'remove' ? 'The lock confirmed removal. Homey could not clear the saved name.'
-          : 'The lock confirmed the PIN. Homey could not save the name. Use Save name to try again.';
-        throw new PinError(message, status, action === 'remove' ? undefined : PIN_VERIFIED_NAME_UNSAVED);
+      this.#pendingPinUpdate = undefined;
+      if (receipt && ['add', 'replace', 'remove'].includes(action)) {
+        if (action !== 'remove') validatePin(pin);
+        this.#pendingPinUpdate = { receipt, action, slot, label, expiresAt: Date.now() + PIN_RECHECK_MS,
+          digest: action === 'remove' ? undefined : pinDigest(pin) };
       }
-      return status;
+      let status;
+      try {
+        status = await this.#writePin(node, action, slot, pin, undefined, Boolean(label));
+      } catch (error) {
+        if (error.code !== PIN_VERIFICATION_REQUIRED) this.#pendingPinUpdate = undefined;
+        throw error;
+      } finally {
+        if (this.#pendingPinUpdate) this.#pendingPinUpdate.trace = this.#lastPinWrite;
+      }
+      return this.#finishPinUpdate(action, slot, label, status);
     });
+  }
+
+  async recheckHouseholdSlot(slot, pin, receipt) {
+    this.#assertOutsidePilot(slot);
+    const attempt = this.#pendingPinUpdate;
+    if (!attempt || attempt.receipt !== receipt || attempt.slot !== slot || Date.now() >= attempt.expiresAt) {
+      throw new PinError('Homey could not match this to a recent PIN change. Check the slot for its current state.');
+    }
+    if (this.#nodeOperationInProgress) {
+      throw new PinError('Homey is waiting to recheck the slot.', 'unknown', 'pin-recheck-waiting');
+    }
+    const removing = attempt.action === 'remove';
+    if (!removing) {
+      validatePin(pin);
+      if (!timingSafeEqual(pinDigest(pin), attempt.digest)) throw new PinError(UNVERIFIED_PIN);
+    }
+    return this.#useNode(async node => {
+      this.#pendingPinUpdate = undefined;
+      const userCode = node?.CommandClass.COMMAND_CLASS_USER_CODE;
+      const trace = attempt.trace;
+      if (removing) {
+        const status = await getSlotStatus(userCode, slot);
+        trace.followUpRead = status;
+        if (status !== 'free') {
+          const message = status === 'occupied' ? 'The lock still reports this slot as occupied.' : UNVERIFIED_REMOVAL;
+          throw new PinError(message, status);
+        }
+        trace.result = 'verified';
+        return this.#finishPinUpdate(attempt.action, slot, attempt.label, status);
+      }
+      const { status, comparison } = await compareOccupiedPin(userCode, slot, pin);
+      trace.followUpRead = comparison === 'unverified' ? status : comparison;
+      if (comparison !== 'matches') {
+        const message = status === 'free' ? 'The lock reports that this slot is free. The new PIN was not confirmed.'
+          : comparison === 'different' ? 'The lock reports a different PIN for this slot.' : UNVERIFIED_PIN;
+        throw new PinError(message, status);
+      }
+      trace.result = 'verified';
+      return this.#finishPinUpdate(attempt.action, slot, attempt.label, status);
+    });
+  }
+
+  async #finishPinUpdate(action, slot, label, status) {
+    try {
+      if (action === 'add' || label !== undefined) await this.#saveHouseholdSlotName(slot, label ?? '');
+    } catch {
+      const message = action === 'remove' ? 'The lock confirmed removal. Homey could not clear the saved name.'
+        : 'The lock confirmed the PIN. Homey could not save the name. Use Save name to try again.';
+      throw new PinError(message, status, action === 'remove' ? undefined : PIN_VERIFIED_NAME_UNSAVED);
+    }
+    return status;
   }
 
   async verifyHouseholdPinAndSaveName(slot, pin, name) {
@@ -147,6 +214,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     const label = normalizeName(name);
     if (!label || label === pin) throw new PinError('Enter a name that differs from the PIN.');
     return this.#useNode(async node => {
+      if (this.#pendingPinUpdate?.slot === slot) this.#pendingPinUpdate = undefined;
       try {
         const attempt = this.#lastPinWrite;
         const observe = value => {
@@ -194,6 +262,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     this.#assertOutsidePilot(slot);
     const label = normalizeName(name);
     return this.#useNode(async node => {
+      if (this.#pendingPinUpdate?.slot === slot) this.#pendingPinUpdate = undefined;
       const status = await getSlotStatus(node?.CommandClass.COMMAND_CLASS_USER_CODE, slot);
       if (status !== 'occupied') throw new PinError('Choose an occupied slot to save a name.', status);
       try {
