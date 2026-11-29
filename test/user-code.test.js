@@ -131,7 +131,7 @@ test('removes one occupied slot using the v1 clear encoding and exact free read-
     cleared = true;
   });
   assert.equal(await updateSlot(userCode, 'remove', 7), 'free');
-  assert.deepEqual(writes, [report(7, 'Available', Buffer.alloc(4))]);
+  assert.deepEqual(writes, [report(7, 'Available (not set)', Buffer.alloc(4))]);
   assert.equal(await getSlotStatus(userCode, 8), 'occupied');
 });
 

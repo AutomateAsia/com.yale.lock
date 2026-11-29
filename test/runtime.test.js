@@ -222,7 +222,7 @@ function workingUserCode() {
   const slots = new Map([[1, Buffer.from('003501')]]);
   command.USER_CODE_SET = async fields => {
     const slot = fields['User Identifier'];
-    if (fields['User ID Status'] === 'Available') slots.delete(slot);
+    if (['Available', 'Available (not set)'].includes(fields['User ID Status'])) slots.delete(slot);
     else slots.set(slot, Buffer.from(fields.USER_CODE));
   };
   command.USER_CODE_GET = async ({ 'User Identifier': slot }) => ({
@@ -951,7 +951,7 @@ test('timed PIN pilot programs and cleans up only the free test slot with exact 
   await assert.rejects(device.updateHouseholdSlot('remove', 20), /End the timed PIN test/);
   assert.doesNotMatch(JSON.stringify(device.writes), /004207/);
   assert.deepEqual(await device.endTimedPinPilot('004207'), { state: 'cleared', slot: 20 });
-  assert.deepEqual(writes, ['Occupied', 'Available']);
+  assert.deepEqual(writes, ['Occupied', 'Available (not set)']);
   assert.equal(await device.getHouseholdSlotStatus(20), 'free');
   assert.deepEqual(await device.getTimedPinPilot(), { state: 'available', slot: 20 });
 });
@@ -962,7 +962,7 @@ test('an unverified schedule rolls back the temporary PIN and leaves slot 1 occu
   await assert.rejects(device.startTimedPinPilot('004207'), /Slot 20 was cleared/);
   assert.equal(device.getPinDiagnostics().pilot.phase, 'programming-schedule');
   assert.equal(device.getPinDiagnostics().pilot.cleanup, 'cleared');
-  assert.deepEqual(writes, ['Occupied', 'Available']);
+  assert.deepEqual(writes, ['Occupied', 'Available (not set)']);
   assert.equal(await device.getHouseholdSlotStatus(20), 'free');
   assert.equal(await device.getHouseholdSlotStatus(1), 'occupied');
 });
