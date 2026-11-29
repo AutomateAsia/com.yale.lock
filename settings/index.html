@@ -1,3 +1,10 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manage household PINs</title>
+<script src="/homey.js" data-origin="settings"></script>
 <style>
   #yale-pin-manager [hidden] { display: none !important; }
   #yale-pin-manager button { min-height: 44px; }
@@ -24,10 +31,18 @@
   #yale-pin-manager .yale-message { margin: 12px 0; }
   #yale-pin-manager .yale-diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
+</head>
+<body>
 
 <div id="yale-pin-manager">
   <h1 class="homey-title">Manage household PINs</h1>
   <p>Check the slots on the lock, then select one to manage. Keep the door open when testing changes.</p>
+  <div class="homey-form-group" id="yale-lock-picker" hidden>
+    <label class="homey-form-label" for="yale-lock">Yale lock</label>
+    <select class="homey-form-select" id="yale-lock"></select>
+  </div>
+  <p class="yale-message" id="yale-connection" role="status" aria-live="polite"></p>
+  <div id="yale-controls" hidden>
   <button type="button" id="yale-scan" class="homey-button-primary-full">Check all slots</button>
   <div id="yale-slots" class="yale-slots" role="group" aria-label="Household slots"></div>
 
@@ -55,11 +70,16 @@
     <button type="button" id="yale-timed-check" class="homey-button-secondary">Check timed access</button>
     <pre class="yale-diagnostic" id="yale-timed-result" role="status" aria-live="polite"></pre>
   </details>
+  </div>
 </div>
 
 <script>
-  (() => {
+  async function onHomeyReady(Homey) {
     const get = id => document.getElementById(id);
+    const lockPicker = get('yale-lock-picker');
+    const lock = get('yale-lock');
+    const connection = get('yale-connection');
+    const controls = get('yale-controls');
     const grid = get('yale-slots');
     const scan = get('yale-scan');
     const details = get('yale-details');
@@ -78,6 +98,35 @@
     let busy = false;
     let scanning = false;
     let stopScan = false;
+    let readSession;
+
+    function api(path, body) {
+      return new Promise((resolve, reject) => {
+        Homey.api('POST', path, body, (error, result) => error ? reject(error) : resolve(result));
+      });
+    }
+
+    async function authorize(scope) {
+      const { proof, grant } = await api('/household-pins/session', { scope });
+      await new Promise((resolve, reject) => {
+        const key = scope === 'write' ? 'householdPinWriteGrant' : 'householdPinReadGrant';
+        Homey.set(key, grant, error => error ? reject(error) : resolve());
+      });
+      return { proof, issuedAt: Date.now() };
+    }
+
+    async function request(operation, data) {
+      if (!readSession || Date.now() - readSession.issuedAt >= 4 * 60 * 1000) readSession = await authorize('read');
+      const result = await api('/household-pins', { operation, lock: lock.value, proof: readSession.proof, ...data });
+      if (!result.status && !result.locks && !result.capabilities) readSession = undefined;
+      return result;
+    }
+
+    function confirm(message) {
+      return new Promise((resolve, reject) => {
+        Homey.confirm(message, (error, accepted) => error ? reject(error) : resolve(accepted));
+      });
+    }
 
     for (let number = 1; number <= 20; number += 1) {
       const button = document.createElement('button');
@@ -113,6 +162,7 @@
       form.hidden = status !== 'occupied' && status !== 'free';
       save.textContent = status === 'occupied' ? 'Replace PIN' : 'Add PIN';
       check.disabled = remove.disabled = pin.disabled = save.disabled = timedCheck.disabled = busy;
+      lock.disabled = busy;
       scan.textContent = scanning ? 'Stop checking' : 'Check all slots';
       scan.disabled = busy && (!scanning || stopScan);
     }
@@ -124,7 +174,7 @@
 
     async function readStatus(slot) {
       try {
-        const result = await Homey.emit('get_household_slot_status', { slot });
+        const result = await request('status', { slot });
         showState(slot, result.status);
         return result.error;
       } catch {
@@ -190,10 +240,11 @@
       render();
 
       try {
-        if (action === 'remove' && !await Homey.confirm(`Remove the PIN in slot ${slot}?`, 'warning')) return;
-        if (action === 'replace' && !await Homey.confirm(`Replace the existing PIN in slot ${slot}?`, 'warning')) return;
+        if (action === 'remove' && !await confirm(`Remove the PIN in slot ${slot}?`)) return;
+        if (action === 'replace' && !await confirm(`Replace the existing PIN in slot ${slot}?`)) return;
         message.textContent = `Waiting for the lock to confirm slot ${slot}…`;
-        const result = await Homey.emit('update_household_slot', request);
+        const { proof } = await authorize('write');
+        const result = await api('/household-pins', { operation: 'update', lock: lock.value, proof, ...request });
         const expected = action === 'remove' ? 'free' : 'occupied';
         if (!result.error && result.status !== expected) throw new Error();
         showState(slot, result.status);
@@ -226,7 +277,7 @@
       timedResult.textContent = 'Reading the lock’s schedule capabilities and clock…';
       render();
       try {
-        const result = await Homey.emit('check_timed_access');
+        const result = await request('timed');
         if (result.error) {
           timedResult.textContent = result.error;
           return;
@@ -254,7 +305,40 @@
       }
     });
 
+    lock.addEventListener('change', () => {
+      selected = null;
+      for (const slot of slots.values()) slot.status = 'unchecked';
+      message.textContent = timedResult.textContent = pin.value = '';
+      render();
+    });
     window.addEventListener('pagehide', () => { stopScan = true; });
     render();
-  })();
+    Homey.ready();
+    connection.textContent = 'Finding your paired Yale locks…';
+    try {
+      const result = await request('list');
+      if (result.error) {
+        connection.textContent = result.error;
+        return;
+      }
+      for (const entry of result.locks) {
+        const option = document.createElement('option');
+        option.value = entry.id;
+        option.textContent = entry.name;
+        lock.append(option);
+      }
+      if (!result.locks.length) {
+        connection.textContent = 'Pair a Yale YD-01-CON to manage its household PINs.';
+        return;
+      }
+      lock.value = result.locks[0].id;
+      lockPicker.hidden = result.locks.length === 1;
+      connection.textContent = result.locks.length === 1 ? result.locks[0].name : '';
+      controls.hidden = false;
+    } catch {
+      connection.textContent = 'Homey could not open PIN management. Open app settings with an account that can manage apps and try again.';
+    }
+  }
 </script>
+</body>
+</html>

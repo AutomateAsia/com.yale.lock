@@ -1,6 +1,6 @@
 # Yale Digital Lock for Homey Pro
 
-An SDK 3 continuation of the Yale Digital Lock app by Automate Asia. Build 1.4.6 adds household PIN slot checks, Add, Replace and Remove actions, and a read-only timed access diagnostic for the Yale Keyless Connected YD-01-CON with a Z-Wave module.
+An SDK 3 continuation of the Yale Digital Lock app by Automate Asia. Build 1.4.7 adds **Manage household PINs** under **Settings → Yale Digital Lock → Configure** in Homey Web and **App Settings** in the mobile app. Check slots, add, replace or remove PINs, and run a read-only timed-access check on a paired Yale Keyless Connected YD-01-CON.
 
 The app ID remains `com.yale.lock`, and the original driver IDs, capabilities and Flow definitions are preserved. This build requires Homey Pro firmware 13.2.0 or later.
 

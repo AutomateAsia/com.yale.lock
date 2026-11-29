@@ -9,6 +9,7 @@ const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
 
 const manifest = require('../app.json');
+const pinApi = require('../api');
 const { reports, outcomes } = require('./fixtures/upstream-alarm-events.json');
 const { UNVERIFIED_PIN } = require('../lib/user-code');
 
@@ -25,6 +26,7 @@ class FakeHomeyDevice {
 
   async setAvailable() { this.available = true; }
   async setUnavailable(message) { this.unavailable = message; }
+  getName() { return 'Yale Keyless'; }
   log(...data) { this.logs.push(data); }
   error(...data) { this.logs.push(data); }
   setStoreValue(...data) { this.writes.push(data); }
@@ -33,8 +35,7 @@ class FakeHomeyDevice {
 
 const routes = new Map();
 let App;
-let RepairDriver;
-const sdk = { Device: FakeHomeyDevice, Driver: class {}, App: class {} };
+const sdk = { Device: FakeHomeyDevice, App: class {} };
 const load = Module._load;
 Module._load = function (name, ...args) {
   return name === 'homey' ? sdk : load.call(this, name, ...args);
@@ -42,7 +43,6 @@ Module._load = function (name, ...args) {
 try {
   for (const { id } of manifest.drivers) routes.set(id, require('../drivers/' + id + '/device'));
   App = require('../app');
-  RepairDriver = require('../drivers/YD01CON/driver');
 } finally {
   Module._load = load;
 }
@@ -146,11 +146,35 @@ test('alarm dropdowns select the configured severity', () => {
   }
 });
 
-function repairHandlers(device) {
-  const handlers = new Map();
-  new RepairDriver().onRepair({ setHandler: (id, callback) => handlers.set(id, callback) }, device);
-  assert.deepEqual([...handlers.keys()], ['get_household_slot_status', 'update_household_slot', 'check_timed_access']);
-  return handlers;
+function appSettings(devices) {
+  const settings = new Map();
+  const homey = {
+    settings: { get: key => settings.get(key), unset: key => settings.delete(key) },
+    drivers: { getDriver(id) {
+      assert.equal(id, 'YD01CON');
+      return { ready: async () => {}, getDevices: () => devices };
+    } },
+  };
+  const call = async (path, body) => path === '/household-pins/session'
+    ? pinApi.startPinSession({ body })
+    : pinApi.manageHouseholdPins({ homey, body });
+  return { call, settings };
+}
+
+async function pinManager(...devices) {
+  const { call, settings } = appSettings(devices);
+  const read = await call('/household-pins/session', { scope: 'read' });
+  settings.set('householdPinReadGrant', read.grant);
+  const { locks } = await call('/household-pins', { operation: 'list', proof: read.proof });
+  return async (operation, data, index = 0) => {
+    let proof = read.proof;
+    if (operation === 'update') {
+      const write = await call('/household-pins/session', { scope: 'write' });
+      settings.set('householdPinWriteGrant', write.grant);
+      proof = write.proof;
+    }
+    return call('/household-pins', { operation, proof, lock: locks[index].id, ...data });
+  };
 }
 
 function workingUserCode() {
@@ -169,7 +193,7 @@ function workingUserCode() {
   return command;
 }
 
-test('repair sessions serialize reads and writes per lock and never store or send existing PINs to the form', async () => {
+test('app settings serialize reads and writes per lock and never store or send existing PINs to the form', async () => {
   const userCode = workingUserCode();
   const setPin = userCode.USER_CODE_SET;
   const entered = Promise.withResolvers();
@@ -183,46 +207,67 @@ test('repair sessions serialize reads and writes per lock and never store or sen
   const other = simulate('YD01CON', { userCode: workingUserCode() }).device;
   await device.onInit();
   await other.onInit();
-  const session1 = repairHandlers(device);
-  const session2 = repairHandlers(device);
-  assert.deepEqual(await session1.get('get_household_slot_status')({ slot: 1 }), { status: 'occupied' });
+  const manage = await pinManager(device, other);
+  assert.deepEqual(await manage('status', { slot: 1 }), { status: 'occupied' });
 
-  const first = session1.get('update_household_slot')({ action: 'add', slot: 7, pin: '004207' });
+  const first = manage('update', { action: 'add', slot: 7, pin: '004207' });
   await entered.promise;
-  assert.deepEqual(await session2.get('check_timed_access')(), {
+  assert.deepEqual(await manage('timed'), {
     error: 'Another PIN operation is in progress for this lock.',
   });
-  assert.deepEqual(await session2.get('get_household_slot_status')({ slot: 7 }), {
+  assert.deepEqual(await manage('status', { slot: 7 }), {
     status: 'unknown', error: 'Another PIN operation is in progress for this lock.',
   });
-  assert.deepEqual(await session2.get('update_household_slot')({ action: 'add', slot: 8, pin: '005208' }), {
+  assert.deepEqual(await manage('update', { action: 'add', slot: 8, pin: '005208' }), {
     status: 'unknown', error: 'Another PIN operation is in progress for this lock.',
   });
-  assert.deepEqual(await repairHandlers(other).get('update_household_slot')({ action: 'add', slot: 8, pin: '005208' }), {
+  assert.deepEqual(await manage('update', { action: 'add', slot: 8, pin: '005208' }, 1), {
     status: 'occupied',
   });
   barrier.resolve();
   assert.deepEqual(await first, { status: 'occupied' });
-  assert.deepEqual(await session2.get('update_household_slot')({ action: 'replace', slot: 7, pin: '006307' }), {
+  assert.deepEqual(await manage('update', { action: 'replace', slot: 7, pin: '006307' }), {
     status: 'occupied',
   });
   userCode.USER_CODE_SET = async () => { throw new Error('Frame contained 004207'); };
-  assert.deepEqual(await session2.get('update_household_slot')({ action: 'replace', slot: 7, pin: '004207' }), {
+  assert.deepEqual(await manage('update', { action: 'replace', slot: 7, pin: '004207' }), {
     status: 'unknown', error: UNVERIFIED_PIN,
   });
   assert.deepEqual(device.writes, []);
   assert.deepEqual(device.logs, []);
 });
 
-test('an unreachable paired node stays unavailable and offers a safe repair error', async () => {
+test('an unreachable paired node stays unavailable and offers a safe PIN manager error', async () => {
   const { device } = simulate('YD01CON', { unreachable: true });
   await device.onInit();
   assert.match(device.unavailable, /could not reach/);
-  assert.match((await repairHandlers(device).get('get_household_slot_status')({ slot: 7 })).error, /User Code command class/);
-  assert.match((await repairHandlers(device).get('check_timed_access')()).error, /no paired Z-Wave node/);
+  const manage = await pinManager(device);
+  assert.match((await manage('status', { slot: 7 })).error, /User Code command class/);
+  assert.match((await manage('timed')).error, /no paired Z-Wave node/);
 });
 
-function renderForm(emit, confirm = async () => true) {
+test('PIN API requires a fresh app-settings grant to write and consumes it before dispatch', async () => {
+  const { device } = simulate('YD01CON', { userCode: workingUserCode() });
+  await device.onInit();
+  const { call, settings } = appSettings([device]);
+  const read = await call('/household-pins/session', { scope: 'read' });
+  assert.match((await call('/household-pins', { operation: 'list', proof: read.proof })).error, /permission to manage apps/);
+  settings.set('householdPinReadGrant', read.grant);
+  const { locks } = await call('/household-pins', { operation: 'list', proof: read.proof });
+  const change = { operation: 'update', lock: locks[0].id, action: 'add', slot: 9, pin: '007936' };
+  assert.match((await call('/household-pins', { ...change, proof: read.proof })).error, /permission to manage apps/);
+  const write = await call('/household-pins/session', { scope: 'write' });
+  const request = { ...change, proof: write.proof };
+  settings.set('householdPinWriteGrant', { ...write.grant, issuedAt: Date.now() - 300001 });
+  assert.match((await call('/household-pins', request)).error, /permission to manage apps/);
+  settings.set('householdPinWriteGrant', write.grant);
+  assert.deepEqual(await call('/household-pins', request), { status: 'occupied' });
+  assert.match((await call('/household-pins', request)).error, /permission to manage apps/);
+  assert.equal(settings.has('householdPinWriteGrant'), false);
+  assert.doesNotMatch(JSON.stringify([...settings.values()]), /007936/);
+});
+
+async function renderForm(call, confirm = async () => true, settings = new Map()) {
   class Element {
     attributes = {};
     children = [];
@@ -236,31 +281,39 @@ function renderForm(emit, confirm = async () => true) {
     fire(event) { return this.listeners[event]?.({ preventDefault() {} }); }
   }
 
-  const html = readFileSync(join(__dirname, '../drivers/YD01CON/repair/household-pin.html'), 'utf8');
+  const html = readFileSync(join(__dirname, '../settings/index.html'), 'utf8');
   assert.match(html, /type="password"/);
   const ids = [...html.matchAll(/\bid="(yale-[^"]+)"/g)].map(match => match[1]);
   const elements = new Map(ids.map(id => [id, new Element()]));
-  runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
+  const onHomeyReady = runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1] + '\nonHomeyReady;', {
     document: { getElementById: id => elements.get(id), createElement: () => new Element() },
     window: new Element(),
-    Homey: { emit, confirm },
+  });
+  await onHomeyReady({
+    ready() {},
+    set(key, value, callback) { settings.set(key, value); callback(); },
+    api(method, path, request, callback) {
+      assert.equal(method, 'POST');
+      Promise.resolve().then(() => call(path, request)).then(result => callback(null, result), callback);
+    },
+    confirm(prompt, callback) { confirm(prompt).then(accepted => callback(null, accepted), callback); },
   });
   return id => elements.get('yale-' + id);
 }
 
-test('the repair form lists all slot states and adds, replaces and removes from the selected slot', async () => {
+test('the settings form lists all slot states and adds, replaces and removes from the selected slot', async () => {
   const { device } = simulate('YD01CON', { userCode: workingUserCode() });
   await device.onInit();
-  const handlers = repairHandlers(device);
+  const { call, settings } = appSettings([device]);
   const byRequest = [];
   const confirmations = [];
-  const element = renderForm(async (name, request) => {
-    if (name === 'update_household_slot') {
+  const element = await renderForm(async (path, request) => {
+    if (request.operation === 'update') {
       byRequest.push([request.action, request.slot, request.pin]);
       assert.equal(element('pin').value, '');
     }
-    return handlers.get(name)(request);
-  }, async prompt => { confirmations.push(prompt); return true; });
+    return call(path, request);
+  }, async prompt => { confirmations.push(prompt); return true; }, settings);
 
   const buttons = element('slots').children;
   assert.equal(buttons.length, 20);
@@ -286,9 +339,11 @@ test('the repair form lists all slot states and adds, replaces and removes from 
   assert.doesNotMatch(element('message').textContent, /004207|006307|003501/);
 });
 
-test('the repair form leaves unread slots disabled for edits and obeys a cancelled removal', async () => {
-  const element = renderForm(async (name, { slot }) => {
-    assert.equal(name, 'get_household_slot_status');
+test('the settings form leaves unread slots disabled for edits and obeys a cancelled removal', async () => {
+  const element = await renderForm(async (path, { operation, slot }) => {
+    if (path === '/household-pins/session') return { proof: 'sample', grant: {} };
+    if (operation === 'list') return { locks: [{ id: 'yale', name: 'Yale' }] };
+    assert.equal(operation, 'status');
     if (slot === 2) throw new Error('SDK leaked 004207');
     return { status: 'occupied' };
   }, async () => false);
@@ -311,12 +366,14 @@ test('timed access button shows the read-only driver result without asking for a
   const schedule = new EventEmitter();
   schedule.SCHEDULE_ENTRY_TYPE_SUPPORTED_GET = async () => ({ numWeekDaySlots: 0, numYearDaySlots: 1, numDailyRepeatingSlots: 7 });
   device.zwaveNode.CommandClass.COMMAND_CLASS_SCHEDULE_ENTRY_LOCK = schedule;
-  const handlers = repairHandlers(device);
-  const element = renderForm(async (name, request) => {
-    assert.equal(name, 'check_timed_access');
-    assert.equal(request, undefined);
-    return handlers.get(name)();
-  });
+  const { call, settings } = appSettings([device]);
+  const element = await renderForm(async (path, request) => {
+    if (path === '/household-pins' && request.operation !== 'list') {
+      assert.equal(request.operation, 'timed');
+      assert.equal(request.pin, undefined);
+    }
+    return call(path, request);
+  }, undefined, settings);
   await element('timed-check').fire('click');
   assert.match(element('timed-result').textContent, /Weekday — 0 slots per PIN/);
   assert.match(element('timed-result').textContent, /Daily repeating — 7 slots per PIN/);

@@ -8,7 +8,7 @@
   "description": {
     "en": "Adds support for Yale Digital Locks"
   },
-  "version": "1.4.6",
+  "version": "1.4.7",
   "compatibility": ">=13.2.0",
   "author": {
     "name": "Mike Lim",
@@ -38,6 +38,16 @@
   "platforms": [
     "local"
   ],
+  "api": {
+    "startPinSession": {
+      "method": "POST",
+      "path": "/household-pins/session"
+    },
+    "manageHouseholdPins": {
+      "method": "POST",
+      "path": "/household-pins"
+    }
+  },
   "categories": [
     "security"
   ],
@@ -299,12 +309,7 @@
         "associationGroupsOptions": {}
       },
       "settings": [],
-      "id": "YD01CON",
-      "repair": [
-        {
-          "id": "household-pin"
-        }
-      ]
+      "id": "YD01CON"
     },
     {
       "class": "lock",

@@ -17,13 +17,15 @@ function checkContracts(manifest) {
   assert.equal(manifest.sdk, 3);
   assert.equal(manifest.version, require('../package.json').version);
   assert.deepEqual(manifest.platforms, ['local']);
-  assert.equal(manifest.api, undefined);
+  assert.deepEqual(manifest.api, {
+    startPinSession: { method: 'POST', path: '/household-pins/session' },
+    manageHouseholdPins: { method: 'POST', path: '/household-pins' },
+  });
+  assert.equal(manifest.permissions, undefined);
 
   const drivers = byId(manifest.drivers);
   assert.equal(manifest.drivers.length, upstream.drivers.length);
-  assert.deepEqual(drivers.YD01CON.repair, [{ id: 'household-pin' }]);
-  const { repair, ...keyless } = drivers.YD01CON;
-  assert.deepEqual({ ...drivers, YD01CON: keyless }, byId(upstream.drivers));
+  assert.deepEqual(drivers, byId(upstream.drivers));
 
   const expected = { ...upstream.flow, triggers: byId(upstream.flow.triggers) };
   assert.equal(manifest.flow.triggers.length, upstream.flow.triggers.length);
@@ -34,10 +36,11 @@ test('manifest preserves all driver definitions and Flow contracts from the hand
   checkContracts(require('../app.json'));
 });
 
-test('CLI output preserves contracts and includes the repair view', { skip: !existsSync(builtPath) }, () => {
+test('CLI output preserves contracts and includes the app settings view and API', { skip: !existsSync(builtPath) }, () => {
   checkContracts(require(builtPath));
   const buildDir = join(__dirname, '../.homeybuild');
-  assert.equal(existsSync(join(buildDir, 'drivers/YD01CON/repair/household-pin.html')), true);
+  assert.equal(existsSync(join(buildDir, 'settings/index.html')), true);
+  assert.equal(existsSync(join(buildDir, 'api.js')), true);
   assert.equal(existsSync(join(buildDir, 'test')), false);
   assert.equal(existsSync(join(buildDir, 'env.json')), false);
 });

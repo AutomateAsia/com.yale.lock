@@ -10,5 +10,8 @@
   },
   "1.4.6": {
     "en": "Check the paired Yale lock’s reported schedule capabilities and clock without changing settings."
+  },
+  "1.4.7": {
+    "en": "Open household PIN management from Yale Digital Lock app settings."
   }
 }
