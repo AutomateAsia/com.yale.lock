@@ -1,0 +1,260 @@
+<style>
+  #yale-pin-manager [hidden] { display: none !important; }
+  #yale-pin-manager button { min-height: 44px; }
+  #yale-pin-manager .yale-slots {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+    gap: 6px;
+    margin: 12px 0;
+  }
+  #yale-pin-manager .yale-slot {
+    border: 1px solid currentColor;
+    border-radius: 8px;
+    padding: 5px 3px;
+    color: inherit;
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
+  }
+  #yale-pin-manager .yale-slot[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -3px; }
+  #yale-pin-manager .yale-slot:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  #yale-pin-manager .yale-slot-state { display: block; font-size: 0.75rem; }
+  #yale-pin-manager .yale-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  #yale-pin-manager .yale-selection { margin: 16px 0 0; font-size: 1rem; }
+  #yale-pin-manager .yale-message { margin: 12px 0; }
+  #yale-pin-manager .yale-diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+
+<div id="yale-pin-manager">
+  <h1 class="homey-title">Manage household PINs</h1>
+  <p>Check the slots on the lock, then select one to manage. Keep the door open when testing changes.</p>
+  <button type="button" id="yale-scan" class="homey-button-primary-full">Check all slots</button>
+  <div id="yale-slots" class="yale-slots" role="group" aria-label="Household slots"></div>
+
+  <section aria-labelledby="yale-selection" id="yale-details" hidden>
+    <h2 class="yale-selection" id="yale-selection"></h2>
+    <div class="yale-actions">
+      <button type="button" id="yale-check" class="homey-button-secondary">Check slot</button>
+      <button type="button" id="yale-remove" class="homey-button-secondary" hidden>Remove PIN</button>
+    </div>
+    <form id="yale-pin-form" class="homey-form" autocomplete="off" hidden>
+      <div class="homey-form-group">
+        <label class="homey-form-label" for="yale-pin">New PIN</label>
+        <input class="homey-form-input" id="yale-pin" type="password" inputmode="numeric" autocomplete="new-password"
+          pattern="[0-9]{4,10}" minlength="4" maxlength="10" required aria-describedby="yale-pin-hint">
+        <small id="yale-pin-hint">4–10 digits</small>
+      </div>
+      <button id="yale-save" class="homey-button-primary-full" type="submit"></button>
+    </form>
+  </section>
+  <p class="yale-message" id="yale-message" role="status" aria-live="polite"></p>
+
+  <details>
+    <summary>Timed PIN access</summary>
+    <p>Read the lock’s schedule capabilities and clock.</p>
+    <button type="button" id="yale-timed-check" class="homey-button-secondary">Check timed access</button>
+    <pre class="yale-diagnostic" id="yale-timed-result" role="status" aria-live="polite"></pre>
+  </details>
+</div>
+
+<script>
+  (() => {
+    const get = id => document.getElementById(id);
+    const grid = get('yale-slots');
+    const scan = get('yale-scan');
+    const details = get('yale-details');
+    const selection = get('yale-selection');
+    const check = get('yale-check');
+    const remove = get('yale-remove');
+    const form = get('yale-pin-form');
+    const pin = get('yale-pin');
+    const save = get('yale-save');
+    const message = get('yale-message');
+    const timedCheck = get('yale-timed-check');
+    const timedResult = get('yale-timed-result');
+    const labels = { unchecked: 'Unchecked', free: 'Free', occupied: 'Occupied', unavailable: 'Unavailable', unknown: 'Unknown' };
+    const slots = new Map();
+    let selected = null;
+    let busy = false;
+    let scanning = false;
+    let stopScan = false;
+
+    for (let number = 1; number <= 20; number += 1) {
+      const button = document.createElement('button');
+      const state = document.createElement('span');
+      button.type = 'button';
+      button.className = 'yale-slot';
+      button.textContent = String(number);
+      state.className = 'yale-slot-state';
+      button.append(state);
+      grid.append(button);
+
+      slots.set(number, { button, state, status: 'unchecked' });
+      button.addEventListener('click', () => {
+        if (busy) return;
+        selected = number;
+        pin.value = '';
+        message.textContent = '';
+        render();
+      });
+    }
+
+    function render() {
+      for (const [number, { button, state, status }] of slots) {
+        state.textContent = labels[status];
+        button.setAttribute('aria-label', `Slot ${number}, ${labels[status]}`);
+        button.setAttribute('aria-pressed', String(selected === number));
+        button.disabled = busy;
+      }
+      const status = slots.get(selected)?.status;
+      details.hidden = selected === null;
+      if (selected !== null) selection.textContent = `Slot ${selected} · ${labels[status]}`;
+      remove.hidden = status !== 'occupied';
+      form.hidden = status !== 'occupied' && status !== 'free';
+      save.textContent = status === 'occupied' ? 'Replace PIN' : 'Add PIN';
+      check.disabled = remove.disabled = pin.disabled = save.disabled = timedCheck.disabled = busy;
+      scan.textContent = scanning ? 'Stop checking' : 'Check all slots';
+      scan.disabled = busy && (!scanning || stopScan);
+    }
+
+    function showState(slot, state) {
+      slots.get(slot).status = Object.hasOwn(labels, state) ? state : 'unknown';
+      render();
+    }
+
+    async function readStatus(slot) {
+      try {
+        const result = await Homey.emit('get_household_slot_status', { slot });
+        showState(slot, result.status);
+        return result.error;
+      } catch {
+        showState(slot, 'unknown');
+        return 'Homey could not read the slot. Check the lock and try again.';
+      }
+    }
+
+    scan.addEventListener('click', async () => {
+      if (scanning) {
+        stopScan = true;
+        message.textContent = 'Finishing the current slot check.';
+        render();
+        return;
+      }
+      if (busy) return;
+      busy = scanning = true;
+      stopScan = false;
+      pin.value = '';
+      for (const slot of slots.values()) slot.status = 'unchecked';
+      render();
+
+      let checked = 0;
+      let error;
+      try {
+        for (const slot of slots.keys()) {
+          if (stopScan) break;
+          message.textContent = `Checking slot ${slot} of 20…`;
+          error = await readStatus(slot);
+          if (error) break;
+          checked += 1;
+        }
+        message.textContent = error
+          ? `${error} Checked ${checked} of 20 slots.`
+          : `Checked ${checked} of 20 slots.`;
+      } finally {
+        busy = scanning = false;
+        render();
+      }
+    });
+
+    check.addEventListener('click', async () => {
+      if (busy || selected === null) return;
+      const slot = selected;
+      busy = true;
+      pin.value = '';
+      message.textContent = `Checking slot ${slot}…`;
+      render();
+      try {
+        const error = await readStatus(slot);
+        message.textContent = error || `Slot ${slot} · ${labels[slots.get(slot).status]}.`;
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+
+    async function changeSlot(action) {
+      const slot = selected;
+      const request = action === 'remove' ? { action, slot } : { action, slot, pin: pin.value };
+      pin.value = '';
+      busy = true;
+      render();
+
+      try {
+        if (action === 'remove' && !await Homey.confirm(`Remove the PIN in slot ${slot}?`, 'warning')) return;
+        if (action === 'replace' && !await Homey.confirm(`Replace the existing PIN in slot ${slot}?`, 'warning')) return;
+        message.textContent = `Waiting for the lock to confirm slot ${slot}…`;
+        const result = await Homey.emit('update_household_slot', request);
+        const expected = action === 'remove' ? 'free' : 'occupied';
+        if (!result.error && result.status !== expected) throw new Error();
+        showState(slot, result.status);
+        message.textContent = result.error || (action === 'remove'
+          ? `The lock reports slot ${slot} is free. Test the old PIN with the door open.`
+          : `The lock confirmed the PIN in slot ${slot}. Test it with the door open.`);
+      } catch {
+        showState(slot, 'unknown');
+        message.textContent = 'Homey could not verify the change. Check the slot and test at the keypad with the door open.';
+      } finally {
+        delete request.pin;
+        busy = false;
+        render();
+      }
+    }
+
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (busy) return;
+      const status = slots.get(selected)?.status;
+      if (status === 'free' || status === 'occupied') return changeSlot(status === 'free' ? 'add' : 'replace');
+    });
+    remove.addEventListener('click', () => {
+      if (!busy && slots.get(selected)?.status === 'occupied') return changeSlot('remove');
+    });
+    timedCheck.addEventListener('click', async () => {
+      if (busy) return;
+      busy = true;
+      pin.value = '';
+      timedResult.textContent = 'Reading the lock’s schedule capabilities and clock…';
+      render();
+      try {
+        const result = await Homey.emit('check_timed_access');
+        if (result.error) {
+          timedResult.textContent = result.error;
+          return;
+        }
+        const statusLabels = { 'not-exposed': 'Unavailable through this Homey driver', unreadable: 'No readable reply' };
+        const lines = [`Z-Wave fingerprint ${result.fingerprint ?? 'Unknown'}`];
+        if (result.capabilities.state === 'reported') {
+          const labels = { weekday: 'Weekday', yearDay: 'Date range', dailyRepeating: 'Daily repeating' };
+          for (const [kind, label] of Object.entries(labels)) {
+            const count = result.capabilities.value[kind];
+            const commands = result.readWrite[kind] ? 'read and write commands exposed' : 'read or write command unavailable';
+            lines.push(`${label} — ${count ?? 'unreported'} slots per PIN, ${commands}`);
+          }
+          lines.push(`Enable schedule command ${result.enableCommand ? 'exposed' : 'unavailable'}`);
+        } else {
+          lines.push(`Schedule capabilities — ${statusLabels[result.capabilities.state]}`);
+        }
+        lines.push(`Lock clock — ${result.lockClock.value ?? statusLabels[result.lockClock.state]}`);
+        timedResult.textContent = lines.join('\n');
+      } catch {
+        timedResult.textContent = 'Homey could not check timed access. Try again with the lock reachable.';
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+
+    window.addEventListener('pagehide', () => { stopScan = true; });
+    render();
+  })();
+</script>

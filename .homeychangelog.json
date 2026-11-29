@@ -1,5 +1,14 @@
 {
   "1.2.0": {
     "en": "Updated meshdriver, added new model for YD-01-CON"
+  },
+  "1.4.4": {
+    "en": "Private SDK 3 build with household PIN setup for the YD-01-CON."
+  },
+  "1.4.5": {
+    "en": "Check household PIN slots and verify Add, Replace and Remove on the YD-01-CON."
+  },
+  "1.4.6": {
+    "en": "Check the paired Yale lock’s reported schedule capabilities and clock without changing settings."
   }
 }
