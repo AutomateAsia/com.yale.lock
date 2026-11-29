@@ -28,8 +28,11 @@ function checkContracts(manifest) {
   assert.deepEqual(drivers, byId(upstream.drivers));
 
   const expected = { ...upstream.flow, triggers: byId(upstream.flow.triggers) };
-  assert.equal(manifest.flow.triggers.length, upstream.flow.triggers.length);
-  assert.deepEqual({ ...manifest.flow, triggers: byId(manifest.flow.triggers) }, expected);
+  const { named_slot_unlocked: named, ...existing } = byId(manifest.flow.triggers);
+  assert.equal(manifest.flow.triggers.length, upstream.flow.triggers.length + 1);
+  assert.deepEqual({ ...manifest.flow, triggers: existing }, expected);
+  assert.deepEqual(named.args, [{ name: 'device', type: 'device', filter: 'driver_id=YD01CON' }]);
+  assert.deepEqual(named.tokens.map(({ name, type }) => [name, type]), [['username', 'string'], ['userid', 'number']]);
 }
 
 test('manifest preserves all driver definitions and Flow contracts from the handoff', () => {

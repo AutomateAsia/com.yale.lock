@@ -352,6 +352,43 @@ test('concurrent settings sessions retain separate read approvals and stale appr
   assert.equal(settings.has(abandoned.settingKey), false);
 });
 
+test('a named YD01CON keypad slot adds name and numeric ID while keeping the original event', async () => {
+  const { device, alarm, cards } = simulate('YD01CON', { userCode: workingUserCode() });
+  await device.onInit();
+  await device.renameHouseholdSlot(1, 'Family');
+  alarm.emit('report', { name: 'ALARM_REPORT' }, { 'Alarm Type': 19, 'Alarm Level': 1 });
+  assert.deepEqual(cards, [
+    { id: 'user_unlocked', tokens: { userid: 1 }, state: {} },
+    { id: 'named_slot_unlocked', tokens: { username: 'Family', userid: 1 }, state: undefined },
+    { id: 'touchpad_unlocked', tokens: {}, state: {} },
+  ]);
+});
+
+test('the last PIN attempt distinguishes a send error from a mismatching read without exposing digits', async () => {
+  const userCode = workingUserCode();
+  userCode.USER_CODE_SET = async () => { throw new Error('Command timed out with sample digits 006307'); };
+  const { device } = simulate('YD01CON', { userCode });
+  await device.onInit();
+  const manage = await pinManager(device);
+  // The first radio read after a SET is allowed to wait for a matching report.
+  const read = userCode.USER_CODE_GET;
+  let reads = 0;
+  userCode.USER_CODE_GET = async fields => {
+    if (++reads > 1) {
+      userCode.emit('report', { name: 'USER_CODE_REPORT' }, await read(fields));
+      throw new Error('No further report');
+    }
+    return read(fields);
+  };
+  assert.match((await manage('update', { action: 'replace', slot: 1, pin: '006307' })).error, /could not verify/);
+  const { write } = await manage('pin-diagnostic');
+  assert.equal(write.slot, 1);
+  assert.equal(write.send, 'timeout');
+  assert.equal(write.readBack, 'occupied-without-match');
+  assert.equal(write.result, 'unverified');
+  assert.doesNotMatch(JSON.stringify(write), /006307|003501/);
+});
+
 test('names are stored per device, survive app sessions, and can change without a PIN write', async () => {
   const userCode = workingUserCode();
   const setPin = userCode.USER_CODE_SET;
@@ -687,8 +724,9 @@ test('timed access button shows the read-only driver result without asking for a
     return call(path, request);
   }, undefined, settings);
   await element('timed-check').fire('click');
-  assert.match(element('timed-result').textContent, /Weekday — 0 slots per PIN/);
-  assert.match(element('timed-result').textContent, /Daily repeating — 7 slots per PIN/);
+  assert.match(element('timed-result').textContent, /Weekday — reported count 0/);
+  assert.match(element('timed-result').textContent, /Daily repeating — reported count 7/);
+  assert.match(element('timed-result').textContent, /one daily entry per PIN/);
   assert.match(element('timed-result').textContent, /Lock clock \(UTC\) — Unavailable/);
   assert.equal(element('clock-sync').hidden, true);
 });
@@ -750,6 +788,23 @@ function clockFields(time) {
   return { Year: time.getUTCFullYear(), Month: time.getUTCMonth() + 1, Day: time.getUTCDate(),
     'Hour UTC': time.getUTCHours(), 'Minute UTC': time.getUTCMinutes(), 'Second UTC': time.getUTCSeconds() };
 }
+
+test('health shows real battery and clock readings and keeps the last verified battery when the lock stops replying', async () => {
+  const { device, clock } = simulateClockMaintenance();
+  await device.onInit();
+  clock.TIME_PARAMETERS_GET = async () => clockFields(new Date());
+  const battery = Object.assign(new EventEmitter(), { async BATTERY_GET() { return { 'Battery Level (Raw)': [82] }; } });
+  device.zwaveNode.CommandClass.COMMAND_CLASS_BATTERY = battery;
+  const manage = await pinManager(device);
+  const initial = await manage('health');
+  assert.equal(initial.battery.percent, 82);
+  assert.equal(initial.clock.state, 'reported');
+  battery.BATTERY_GET = async () => { throw new Error('No battery reply'); };
+  const current = await manage('health');
+  assert.equal(current.battery.state, 'unreadable');
+  assert.deepEqual(current.lastVerified.battery, initial.battery);
+  assert.equal(battery.listenerCount('report'), 0);
+});
 
 test('automatic clock sync is opt-in and checks after startup, periodically, and on the Yale power-up report', async () => {
   const { device, clock, alarm, cards, pending, runCheck } = simulateClockMaintenance();
@@ -905,7 +960,24 @@ test('an unverified schedule rolls back the temporary PIN and leaves slot 1 occu
   const { device, writes, schedule } = await simulateTimedPinPilot(t);
   schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_SET = async () => { throw new Error('Schedule not accepted'); };
   await assert.rejects(device.startTimedPinPilot('004207'), /Slot 20 was cleared/);
+  assert.equal(device.getPinDiagnostics().pilot.phase, 'programming-schedule');
+  assert.equal(device.getPinDiagnostics().pilot.cleanup, 'cleared');
   assert.deepEqual(writes, ['Occupied', 'Available']);
   assert.equal(await device.getHouseholdSlotStatus(20), 'free');
   assert.equal(await device.getHouseholdSlotStatus(1), 'occupied');
+});
+
+test('recovery can finish a pilot after the PIN was removed and the app lost the temporary secret', async t => {
+  const { device, writes } = await simulateTimedPinPilot(t);
+  await device.startTimedPinPilot('004207');
+  const node = device.zwaveNode;
+  await node.CommandClass.COMMAND_CLASS_USER_CODE.USER_CODE_SET({ 'User Identifier': 20, 'User ID Status': 'Available' });
+  device.onUninit();
+  device.homey.zwave.getNode = async () => node;
+  await device.onInit();
+  const pilot = await device.getTimedPinPilot();
+  assert.equal(pilot.state, 'cleanup-needed');
+  assert.equal(pilot.pinRequired, false);
+  assert.deepEqual(await device.endTimedPinPilot(''), { state: 'cleared', slot: 20 });
+  assert.deepEqual(writes, ['Occupied', 'Available']);
 });

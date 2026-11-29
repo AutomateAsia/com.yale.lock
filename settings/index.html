@@ -91,6 +91,35 @@
             <button type="button" class="danger" id="yale-remove" hidden>Remove PIN</button>
           </div>
 
+          <section class="schedule-panel" id="yale-schedule-panel" aria-labelledby="yale-schedule-heading" hidden>
+            <h3 id="yale-schedule-heading">Recurring access</h3>
+            <p id="yale-schedule-result" role="status"></p>
+            <p id="yale-schedule-last"></p>
+            <form id="yale-schedule-form" hidden>
+              <fieldset id="yale-schedule-fields">
+                <legend>Days</legend>
+                <div class="schedule-days">
+                  <label><input type="checkbox" id="yale-day-1"> Monday</label>
+                  <label><input type="checkbox" id="yale-day-2"> Tuesday</label>
+                  <label><input type="checkbox" id="yale-day-3"> Wednesday</label>
+                  <label><input type="checkbox" id="yale-day-4"> Thursday</label>
+                  <label><input type="checkbox" id="yale-day-5"> Friday</label>
+                  <label><input type="checkbox" id="yale-day-6"> Saturday</label>
+                  <label><input type="checkbox" id="yale-day-0"> Sunday</label>
+                </div>
+                <div class="schedule-hours">
+                  <div><label for="yale-schedule-start">From</label><input id="yale-schedule-start" type="time" required></div>
+                  <div><label for="yale-schedule-end">Until</label><input id="yale-schedule-end" type="time" required></div>
+                </div>
+                <small>UK local time. Choose an end time on the same day.</small>
+              </fieldset>
+              <div class="form-actions">
+                <button type="submit" class="primary" id="yale-schedule-save">Save access window</button>
+                <button type="button" class="danger" id="yale-schedule-clear">Remove access window</button>
+              </div>
+            </form>
+          </section>
+
         </section>
       </div>
 
@@ -106,7 +135,7 @@
           <button type="button" class="secondary" id="yale-pilot-check">Check test slot</button>
           <p id="yale-pilot-status" role="status"></p>
           <form id="yale-pilot-form" autocomplete="off" hidden>
-            <label for="yale-pilot-pin">Temporary test PIN</label>
+            <label for="yale-pilot-pin" id="yale-pilot-pin-label">Temporary test PIN</label>
             <input id="yale-pilot-pin" type="password" inputmode="numeric" autocomplete="new-password"
               required pattern="[0-9]{4,10}" minlength="4" maxlength="10">
             <div class="form-actions"><button type="submit" class="primary" id="yale-pilot-action"></button></div>
@@ -117,6 +146,14 @@
           <button type="button" class="secondary" id="yale-clock-maintenance-toggle">Enable automatic sync</button>
           <p id="yale-clock-maintenance-status" role="status"></p>
         </div>
+      </details>
+
+      <details class="advanced">
+        <summary>Lock health</summary>
+        <button type="button" class="secondary" id="yale-health-check">Read battery and clock</button>
+        <ul id="yale-health-result" role="status" aria-atomic="true"></ul>
+        <button type="button" class="secondary" id="yale-write-check">Check last PIN attempt</button>
+        <p id="yale-write-result" role="status"></p>
       </details>
     </div>
   </main>

@@ -13,6 +13,15 @@ async function onHomeyReady(Homey) {
   const check = get('check');
   const verify = get('verify');
   const slotSchedule = get('slot-schedule');
+  const schedulePanel = get('schedule-panel');
+  const scheduleResult = get('schedule-result');
+  const scheduleLast = get('schedule-last');
+  const scheduleForm = get('schedule-form');
+  const scheduleStart = get('schedule-start');
+  const scheduleEnd = get('schedule-end');
+  const scheduleClear = get('schedule-clear');
+  const scheduleDays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const dayFields = scheduleDays.map((_, index) => get('day-' + index));
   const save = get('save');
   const replace = get('replace');
   const remove = get('remove');
@@ -30,6 +39,10 @@ async function onHomeyReady(Homey) {
   const clockMaintenancePanel = get('clock-maintenance');
   const clockMaintenanceToggle = get('clock-maintenance-toggle');
   const clockMaintenanceStatus = get('clock-maintenance-status');
+  const healthCheck = get('health-check');
+  const healthResult = get('health-result');
+  const writeCheck = get('write-check');
+  const writeResult = get('write-result');
   const pilotCheck = get('pilot-check');
   const pilotForm = get('pilot-form');
   const pilotPin = get('pilot-pin');
@@ -47,6 +60,7 @@ async function onHomeyReady(Homey) {
   let replacing = false;
   let verifying = false;
   let replacementState;
+  let currentSchedule;
   let busy = false;
   let scanning = false;
   let stopScan = false;
@@ -103,6 +117,7 @@ async function onHomeyReady(Homey) {
     selected = number;
     resetEditor();
     clearReplacementResult();
+    schedulePanel.hidden = true;
     feedback.textContent = '';
     render();
     if (window.matchMedia('(max-width: 719px)').matches) editor.scrollIntoView({ block: 'start' });
@@ -216,12 +231,17 @@ async function onHomeyReady(Homey) {
     scan.disabled = busy && (!scanning || stopScan);
     lock.disabled = timedCheck.disabled = clockSync.disabled = busy;
     clockMaintenanceToggle.disabled = busy;
+    healthCheck.disabled = busy;
+    get('schedule-fields').disabled = get('schedule-save').disabled = scheduleClear.disabled = busy;
     pilotCheck.disabled = pilotPin.disabled = pilotAction.disabled = busy;
   }
 
   function showPilot(result) {
     pilotState = result.state;
     pilotForm.hidden = !['available', 'ready', 'cleanup-needed'].includes(pilotState);
+    const cleanupWithoutPin = pilotState === 'cleanup-needed' && result.pinRequired === false;
+    pilotPin.hidden = get('pilot-pin-label').hidden = cleanupWithoutPin;
+    pilotPin.required = !cleanupWithoutPin;
     pilotAction.textContent = pilotState === 'available' ? 'Start timed test' : 'End test and clear slot 20';
     if (result.error) pilotStatus.textContent = result.error;
     else if (pilotState === 'available') pilotStatus.textContent = 'Slot 20 and its test schedule are free.';
@@ -231,7 +251,9 @@ async function onHomeyReady(Homey) {
       const time = value => new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }).format(value);
       pilotStatus.textContent = `Lock read-back matched. With the door open, try once before ${time(result.startAt)} GMT, once inside ${time(result.startAt)}–${time(result.endAt)} GMT, and once after ${time(result.endAt)} GMT. Then end the test. Cleanup is due at ${time(result.cleanupAt)} GMT while Homey is running.`;
     } else {
-      pilotStatus.textContent = 'The test needs cleanup. Enter the temporary test PIN and end the test before using slot 20 again.';
+      pilotStatus.textContent = cleanupWithoutPin
+        ? 'The lock reports that slot 20 is free. End the test to verify and finish schedule cleanup.'
+        : 'The test needs cleanup. Enter the temporary test PIN and end the test before using slot 20 again.';
     }
   }
 
@@ -290,6 +312,7 @@ async function onHomeyReady(Homey) {
     selected = null;
     resetEditor();
     clearReplacementResult();
+    schedulePanel.hidden = true;
     feedback.textContent = '';
     render();
     if (button.hidden) get('filter-' + filter).focus();
@@ -370,24 +393,85 @@ async function onHomeyReady(Homey) {
   verify.addEventListener('click', beginPinCheck);
   replacementVerify.addEventListener('click', beginPinCheck);
 
+  function formatScheduleTime(minutes) {
+    return [Math.floor(minutes / 60), minutes % 60].map(value => String(value).padStart(2, '0')).join(':');
+  }
+
+  function describeSchedule(schedule) {
+    if (schedule.state === 'empty') return 'No daily entry in schedule slot 1.';
+    const start = schedule.hour * 60 + schedule.minute;
+    const end = start + schedule.duration;
+    const days = [1, 2, 3, 4, 5, 6, 0].filter(index => schedule.days & (1 << index)).map(index => scheduleDays[index]);
+    return `${days.join(', ')} · ${formatScheduleTime(start)}–${formatScheduleTime(end % 1440)}${end >= 1440 ? ' next day' : ''}`;
+  }
+
+  function showSchedule(result) {
+    schedulePanel.hidden = false;
+    const { schedule, lastVerified, pending } = result;
+    const confirmed = schedule?.state === 'configured' || schedule?.state === 'empty';
+    currentSchedule = confirmed ? schedule : undefined;
+    scheduleResult.textContent = result.error ?? (pending
+      ? 'The last change is unconfirmed. Check the schedule before relying on it.'
+      : confirmed ? describeSchedule(schedule) : 'Homey could not read the current schedule.');
+    if (confirmed && result.changeConfirmed) scheduleResult.textContent = `Change verified. ${describeSchedule(schedule)}`;
+    if (confirmed && !pending && result.editable === false) {
+      scheduleResult.textContent += ' Editing awaits keypad and clock verification on this module.';
+    }
+    scheduleLast.textContent = lastVerified
+      ? `Last verified ${new Date(lastVerified.checkedAt).toLocaleString()}${(!confirmed || pending) ? ' · ' + describeSchedule(lastVerified) : ''}`
+      : '';
+    scheduleForm.hidden = !(result.editable && confirmed);
+    if (scheduleForm.hidden) return;
+    const configured = schedule.state === 'configured';
+    const start = configured ? schedule.hour * 60 + schedule.minute : 0;
+    const end = start + (schedule.duration ?? 0);
+    for (const [index, input] of dayFields.entries()) input.checked = Boolean(schedule.days & (1 << index));
+    scheduleStart.value = configured ? formatScheduleTime(start) : '';
+    scheduleEnd.value = configured && end < 1440 ? formatScheduleTime(end) : '';
+    scheduleClear.hidden = !configured;
+  }
+
   slotSchedule.addEventListener('click', async () => {
     if (busy || selected === null) return;
     busy = true;
-    feedback.textContent = `Checking the schedule for slot ${selected}…`;
+    showSchedule({ error: `Checking the schedule for slot ${selected}…` });
     render();
     try {
-      const result = await read('slot-schedule', { slot: selected });
-      if (result.error) feedback.textContent = result.error;
-      else if (result.schedule?.state === 'empty') feedback.textContent = `The lock reports no daily schedule entry for slot ${selected}.`;
-      else if (result.schedule?.state === 'configured') feedback.textContent = `The lock reports a daily schedule entry for slot ${selected}.`;
-      else feedback.textContent = `Homey could not verify the schedule for slot ${selected}.`;
+      showSchedule(await read('slot-schedule', { slot: selected }));
     } catch {
-      feedback.textContent = `Homey could not verify the schedule for slot ${selected}.`;
+      showSchedule({ error: `Homey could not verify the schedule for slot ${selected}.` });
     } finally {
       busy = false;
       render();
     }
   });
+
+  async function saveSchedule(window) {
+    if (busy || selected === null || scheduleForm.hidden || !currentSchedule) return;
+    busy = true;
+    render();
+    try {
+      const prompt = window ? `Save this recurring access window for slot ${selected}?`
+        : `Remove the access window for slot ${selected}? The PIN may be accepted at any time afterwards.`;
+      if (!await confirm(prompt)) return;
+      const { days, hour, minute, duration } = currentSchedule;
+      const expected = currentSchedule.state === 'configured' ? { days, hour, minute, duration } : null;
+      showSchedule({ error: 'Waiting for the lock to confirm the schedule…' });
+      showSchedule(await writeSlot({ operation: 'set-recurring-access', slot: selected, window, expected }));
+    } catch {
+      showSchedule({ error: 'Homey could not verify the change. Check the schedule before trying again.' });
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  scheduleForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const days = dayFields.reduce((mask, input, index) => input.checked ? mask | (1 << index) : mask, 0);
+    return saveSchedule({ days, starts: scheduleStart.value, ends: scheduleEnd.value });
+  });
+  scheduleClear.addEventListener('click', () => saveSchedule(null));
 
   cancel.addEventListener('click', () => {
     const focus = verifying ? (replacementState === 'check' ? replacementVerify : verify) : replace;
@@ -468,7 +552,10 @@ async function onHomeyReady(Homey) {
         replacementVerify.hidden = true;
         replacementResult.scrollIntoView({ block: 'nearest' });
       } else {
-        if (action === 'remove') clearReplacementResult();
+        if (action === 'remove') {
+          clearReplacementResult();
+          schedulePanel.hidden = true;
+        }
         feedback.textContent = renaming ? 'Saving name…' : `Waiting for the lock to confirm slot ${slot}…`;
       }
       let result = await writeSlot(request);
@@ -533,6 +620,74 @@ async function onHomeyReady(Homey) {
     if (!busy && slots.get(selected)?.status === 'occupied') return changeSlot('remove');
   });
 
+  function showHealth(health) {
+    healthResult.textContent = '';
+    const addLine = text => {
+      const line = document.createElement('li');
+      line.textContent = text;
+      healthResult.append(line);
+    };
+    if (health.error) {
+      addLine(health.error);
+      return;
+    }
+    for (const [kind, label] of [['battery', 'Battery'], ['clock', 'Clock']]) {
+      const current = health[kind];
+      const last = current?.state === 'reported' ? current : health.lastVerified?.[kind];
+      if (!last) {
+        addLine(`${label} · ${current?.state === 'not-exposed' ? 'Unavailable through Homey' : 'No readable reply'}`);
+        continue;
+      }
+      const drift = Math.abs(last.driftSeconds);
+      const value = kind === 'battery' ? (last.low ? 'Low battery warning' : `${last.percent}%`)
+        : drift <= 60 ? 'Within one minute of Homey' : `${drift} seconds ${last.driftSeconds > 0 ? 'fast' : 'slow'}`;
+      const prefix = current?.state === 'reported' ? '' : 'No current reading. Last verified ';
+      addLine(`${label} · ${prefix}${value} · ${new Date(last.checkedAt).toLocaleString()}`);
+    }
+  }
+
+  healthCheck.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true;
+    render();
+    showHealth({ error: 'Reading battery and clock from the lock…' });
+    try {
+      showHealth(await read('health'));
+    } catch {
+      showHealth({ error: 'Homey could not check lock health.' });
+    } finally {
+      busy = false;
+      render();
+    }
+  });
+
+  writeCheck.addEventListener('click', async () => {
+    const lockId = lock.value;
+    writeCheck.disabled = true;
+    try {
+      const { error, write, pilot } = await read('pin-diagnostic');
+      if (lock.value !== lockId) return;
+      const labels = { preflight: 'Checking slot', sending: 'Sending to the lock', 'read-back': 'Reading back from the lock',
+        submitted: 'Homey sent the command', timeout: 'The send timed out', 'invalid-command': 'Homey rejected the command',
+        'no-acknowledgement': 'No acknowledgement', 'send-error': 'The send failed',
+        'occupied-without-match': 'The occupied slot did not return an exact match',
+        'no-usable-report': 'No usable report', matches: 'Exact match', verified: 'Verified',
+        unverified: 'Unverified', 'stopped-before-write': 'Stopped before writing',
+        'checking-free-slot': 'Checking free slot 20', 'checking-clocks': 'Checking clocks',
+        'programming-pin': 'Programming temporary PIN', 'programming-schedule': 'Programming access window', ready: 'Ready',
+        cleared: 'Slot 20 cleared' };
+      const pinDetails = write ? [`Slot ${write.slot}`, ...[write.result, write.phase, write.send, write.followUpRead ?? write.readBack]
+        .filter(Boolean).map(value => labels[value] ?? value)].join(' · ') : '';
+      const pilotDetails = pilot ? ['Timed test', ...[pilot.phase, pilot.cleanup].filter(Boolean)
+        .map(value => labels[value] ?? value)].join(' · ') : '';
+      writeResult.textContent = error ?? ([pinDetails, pilotDetails].filter(Boolean).join('. ') || 'No PIN attempt recorded since the app started.');
+    } catch {
+      if (lock.value === lockId) writeResult.textContent = 'Homey could not read the last PIN attempt.';
+    } finally {
+      writeCheck.disabled = false;
+    }
+  });
+
   timedCheck.addEventListener('click', async () => {
     if (busy) return;
     busy = true;
@@ -556,8 +711,9 @@ async function onHomeyReady(Homey) {
         for (const [kind, label] of Object.entries(labels)) {
           const count = result.capabilities.value[kind];
           const commands = result.readWrite[kind] ? 'read and write commands exposed' : 'read or write command unavailable';
-          lines.push(`${label} — ${count ?? 'unreported'} slots per PIN, ${commands}`);
+          lines.push(`${label} — reported count ${count ?? 'unreported'}, ${commands}`);
         }
+        if (result.capabilities.value.dailyRepeating > 0) lines.push('Homey checks one daily entry per PIN (schedule slot 1).');
         lines.push(`Enable schedule command ${result.enableCommand ? 'exposed' : 'unavailable'}`);
       } else {
         lines.push(`Schedule capabilities — ${statusLabels[result.capabilities.state]}`);
@@ -665,8 +821,11 @@ async function onHomeyReady(Homey) {
     filter = 'all';
     resetEditor();
     clearReplacementResult();
+    schedulePanel.hidden = true;
     message.textContent = 'Check the lock to see which slots are in use.';
     feedback.textContent = timedResult.textContent = '';
+    healthResult.textContent = '';
+    writeResult.textContent = '';
     clockSync.hidden = true;
     pilotForm.hidden = true;
     pilotState = undefined;

@@ -4,15 +4,21 @@ const YaleLockDevice = require('../../lib/yale-lock-device');
 const { PinError, PIN_VERIFICATION_REQUIRED, PIN_VERIFIED_NAME_UNSAVED, UNVERIFIED_PIN, compareOccupiedPin, getSlotStatus,
   updateSlot, validatePin, verifyOccupiedPin } = require('../../lib/user-code');
 const { canSyncClock, diagnoseSchedules, syncClock, verifyClock } = require('../../lib/schedule-diagnostic');
-const { PILOT_SLOT, matchesSchedule, readPilotSchedule, readUserSchedule, writePilotSchedule } = require('../../lib/daily-schedule');
+const { PILOT_SLOT, matchesSchedule, readPilotSchedule, writePilotSchedule } = require('../../lib/daily-schedule');
+const { clockHealth, readLockHealth } = require('../../lib/lock-health');
+const { changeRecurringSchedule, inspectRecurringSchedule, parseRecurringWindow } = require('../../lib/recurring-access');
 
 const AUTO_SYNC_KEY = 'automaticClockSync';
 const CLOCK_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
 const CLOCK_CHECK_AFTER_POWER_MS = 10_000;
 const CLOCK_RETRY_DELAY_MS = 60_000;
 const CLOCK_VERIFY_DELAY_MS = 15_000;
+const PILOT_CLEANUP_RETRY_MS = 60_000;
 const AUTO_SYNC_TOLERANCE_MS = 60_000;
 const TIMED_PIN_PILOT = 'timedPinPilot';
+const LOCK_HEALTH = 'verifiedLockHealth';
+// Enable after keypad enforcement, UK summer/winter time and clock recovery are verified on the exact module.
+const RECURRING_ACCESS_VALIDATED = false;
 const MINUTE = 60_000;
 
 function normalizeName(name) {
@@ -29,6 +35,8 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
   #lastClockCheck;
   #pilotPin;
   #pilotTimer;
+  #lastPinWrite;
+  #lastPilotAttempt;
   #nextPinComparison = 0;
 
   async onInit() {
@@ -46,6 +54,15 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     this.#queueClockCheck(CLOCK_CHECK_AFTER_POWER_MS);
   }
 
+  onKeypadUserUnlocked(slot) {
+    if (slot < 1 || slot > 20 || slot === PILOT_SLOT && this.getStoreValue(TIMED_PIN_PILOT)) return;
+    const name = this.getHouseholdSlotName(slot);
+    if (name) {
+      this.homey.flow.getDeviceTriggerCard('named_slot_unlocked').trigger(this, { username: name, userid: slot })
+        .catch(() => this.error('Could not trigger the named keypad slot Flow card.'));
+    }
+  }
+
   async getHouseholdSlotStatus(slot) {
     return this.#useNode(node => getSlotStatus(node?.CommandClass.COMMAND_CLASS_USER_CODE, slot));
   }
@@ -59,7 +76,39 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
   }
 
   async getHouseholdSchedule(slot) {
-    return this.#useNode(async node => ({ schedule: canSyncClock(node) ? await readUserSchedule(node, slot) : { state: 'not-exposed' } }));
+    this.#assertScheduleSlot(slot);
+    return this.#useNode(async node => ({
+      ...await this.#inspectSchedule(node, slot),
+      editable: RECURRING_ACCESS_VALIDATED && canSyncClock(node) && !this.#isPilotSlotInUse(slot),
+    }), 'schedule');
+  }
+
+  async setRecurringAccess(slot, window, expected) {
+    this.#assertScheduleSlot(slot);
+    if (!RECURRING_ACCESS_VALIDATED) throw new PinError('Recurring access is awaiting keypad and clock verification on this module.');
+    const requested = window === null ? null : parseRecurringWindow(window);
+    if (expected !== null && (!expected || typeof expected !== 'object')) throw new PinError('Check the current schedule first.');
+    return this.#useNode(node => {
+      this.#assertOutsidePilot(slot);
+      const key = `householdSchedule${slot}`;
+      return changeRecurringSchedule(node, slot, requested, expected, this.getStoreValue(key) ?? {},
+        record => this.setStoreValue(key, record), () => Boolean(node && this.zwaveNode === node));
+    }, 'schedule');
+  }
+
+  async #inspectSchedule(node, slot) {
+    const key = `householdSchedule${slot}`;
+    return inspectRecurringSchedule(node, slot, this.getStoreValue(key) ?? {}, async record => {
+      try {
+        await this.setStoreValue(key, record);
+      } catch {
+        this.error('Could not save the last verified schedule.');
+      }
+    });
+  }
+
+  #assertScheduleSlot(slot) {
+    if (!Number.isInteger(slot) || slot < 1 || slot > 20) throw new PinError('Choose a PIN slot from 1 to 20.');
   }
 
   getHouseholdSlotName(slot) {
@@ -81,8 +130,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     if (label && label === pin) throw new PinError('Enter a name that differs from the PIN.');
 
     return this.#useNode(async node => {
-      const status = await updateSlot(node?.CommandClass.COMMAND_CLASS_USER_CODE, action, slot, pin, undefined,
-        { followUpRead: Boolean(label) });
+      const status = await this.#writePin(node, action, slot, pin, undefined, Boolean(label));
       try {
         if (action === 'add' || label !== undefined) await this.#saveHouseholdSlotName(slot, label ?? '');
       } catch {
@@ -100,7 +148,11 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     if (!label || label === pin) throw new PinError('Enter a name that differs from the PIN.');
     return this.#useNode(async node => {
       try {
-        await verifyOccupiedPin(node?.CommandClass.COMMAND_CLASS_USER_CODE, slot, pin);
+        const attempt = this.#lastPinWrite;
+        const observe = value => {
+          if (attempt?.slot === slot && attempt.action !== 'remove') attempt.followUpRead = value;
+        };
+        await verifyOccupiedPin(node?.CommandClass.COMMAND_CLASS_USER_CODE, slot, pin, undefined, observe);
       } catch {
         throw new PinError(UNVERIFIED_PIN);
       }
@@ -112,6 +164,30 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
       }
       return 'occupied';
     });
+  }
+
+  getPinDiagnostics() {
+    return { write: this.#lastPinWrite, pilot: this.#lastPilotAttempt };
+  }
+
+  async #writePin(node, action, slot, pin, timeoutMs, followUpRead = false) {
+    const attempt = {
+      action: ['add', 'replace', 'remove'].includes(action) ? action : 'invalid',
+      slot: Number.isInteger(slot) && slot >= 1 && slot <= 20 ? slot : undefined,
+      startedAt: Date.now(), phase: 'validating',
+    };
+    this.#lastPinWrite = attempt;
+    try {
+      const status = await updateSlot(node?.CommandClass.COMMAND_CLASS_USER_CODE, action, slot, pin, timeoutMs,
+        { followUpRead, observe: fields => Object.assign(attempt, fields) });
+      attempt.result = 'verified';
+      return status;
+    } catch (error) {
+      attempt.result = attempt.phase === 'read-back' ? 'unverified' : 'stopped-before-write';
+      throw error;
+    } finally {
+      attempt.finishedAt = Date.now();
+    }
   }
 
   async renameHouseholdSlot(slot, name) {
@@ -133,14 +209,42 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     return this.#useNode(node => diagnoseSchedules(node, undefined, probe), 'clock');
   }
 
+  getVerifiedHealth() {
+    return this.getStoreValue(LOCK_HEALTH) ?? {};
+  }
+
+  async checkLockHealth() {
+    return this.#useNode(async node => {
+      const health = await readLockHealth(node);
+      await this.#recordHealth(health);
+      return { ...health, lastVerified: this.getVerifiedHealth() };
+    }, 'health');
+  }
+
+  async #recordHealth(health) {
+    const reports = Object.entries(health).filter(([, report]) => report.state === 'reported');
+    if (!reports.length) return;
+    try {
+      await this.setStoreValue(LOCK_HEALTH, { ...this.getVerifiedHealth(), ...Object.fromEntries(reports) });
+    } catch {
+      this.error('Could not save the last verified health readings.');
+    }
+  }
+
   async syncTimedAccessClock() {
     return this.#useNode(syncClock, 'clock');
   }
 
   async getTimedPinPilot() {
     const pilot = this.getStoreValue(TIMED_PIN_PILOT);
-    if (pilot) return { ...pilot, slot: PILOT_SLOT, state: this.#pilotPin ? pilot.state : 'cleanup-needed' };
+    if (pilot && this.#pilotPin && Date.now() < pilot.cleanupAt) return { ...pilot, slot: PILOT_SLOT };
     return this.#useNode(async node => {
+      if (pilot) {
+        const status = await getSlotStatus(node?.CommandClass.COMMAND_CLASS_USER_CODE, PILOT_SLOT, 4_000);
+        const schedule = await readPilotSchedule(node);
+        const canErase = schedule.state === 'empty' || matchesSchedule(schedule, pilot);
+        return { ...pilot, slot: PILOT_SLOT, state: 'cleanup-needed', pinRequired: status !== 'free' || !canErase };
+      }
       await this.#checkPilotSlot(node);
       return { state: 'available', slot: PILOT_SLOT };
     }, 'timed PIN test');
@@ -149,8 +253,11 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
   async startTimedPinPilot(pin) {
     validatePin(pin);
     return this.#useNode(async node => {
+      const attempt = { phase: 'checking-free-slot', startedAt: Date.now() };
+      this.#lastPilotAttempt = attempt;
       if (this.getStoreValue(TIMED_PIN_PILOT)) throw new PinError('End the existing timed PIN test first.');
       const { dayField } = await this.#checkPilotSlot(node);
+      attempt.phase = 'checking-clocks';
       const clock = (await diagnoseSchedules(node, undefined, 'clock')).lockClock?.value;
       const local = (await diagnoseSchedules(node, undefined, 'time')).lockClock?.value;
       const now = Date.now();
@@ -171,36 +278,47 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
       this.#pilotPin = Buffer.from(pin, 'ascii');
       let mayHaveAdded = false;
       try {
+        attempt.phase = 'programming-pin';
         try {
-          await updateSlot(node.CommandClass.COMMAND_CLASS_USER_CODE, 'add', PILOT_SLOT, pin, 4_000);
+          await this.#writePin(node, 'add', PILOT_SLOT, pin, 4_000);
           mayHaveAdded = true;
         } catch (error) {
           if (error.code !== PIN_VERIFICATION_REQUIRED) throw error;
           mayHaveAdded = true;
-          await verifyOccupiedPin(node.CommandClass.COMMAND_CLASS_USER_CODE, PILOT_SLOT, pin);
+          const observe = value => { this.#lastPinWrite.followUpRead = value; };
+          await verifyOccupiedPin(node.CommandClass.COMMAND_CLASS_USER_CODE, PILOT_SLOT, pin, undefined, observe);
+          this.#lastPinWrite.result = 'verified';
         }
+        attempt.phase = 'programming-schedule';
         if (this.zwaveNode !== node || !await writePilotSchedule(node, dayField, pilot)) {
           throw new PinError('The lock did not return the requested access window.');
         }
         const ready = { ...pilot, state: 'ready' };
         await this.setStoreValue(TIMED_PIN_PILOT, ready);
+        attempt.phase = 'ready';
         this.#pilotTimer = this.homey.setTimeout(() => this.#expirePilot(), Math.max(1, cleanupAt - Date.now()));
         return { ...ready, slot: PILOT_SLOT };
       } catch {
+        const phase = attempt.phase;
+        const couldNotVerify = phase === 'programming-schedule'
+          ? 'Homey could not verify the test access window.'
+          : 'Homey could not verify the temporary PIN.';
         if (!mayHaveAdded || this.zwaveNode === node && await this.#clearPilot(node, pilot, pin)) {
           await this.unsetStoreValue(TIMED_PIN_PILOT);
           this.#forgetPilotPin();
-          throw new PinError(mayHaveAdded ? 'Homey could not verify the test. Slot 20 was cleared.' : 'Homey could not add a test PIN to free slot 20.');
+          attempt.cleanup = mayHaveAdded ? 'cleared' : 'write-not-needed';
+          throw new PinError(mayHaveAdded ? `${couldNotVerify} Slot 20 was cleared.` : 'Homey could not add a test PIN to free slot 20.');
         }
         await this.setStoreValue(TIMED_PIN_PILOT, { ...pilot, state: 'cleanup-needed' });
         this.#forgetPilotPin();
-        throw new PinError('Homey could not verify the test or clear slot 20. Use End test before relying on the lock.');
+        attempt.cleanup = 'unverified';
+        throw new PinError(`${couldNotVerify} Slot 20 cleanup is unverified. Check the test slot before proceeding.`);
       }
     }, 'timed PIN test');
   }
 
   async endTimedPinPilot(pin) {
-    validatePin(pin);
+    if (pin) validatePin(pin);
     return this.#useNode(async node => {
       const pilot = this.getStoreValue(TIMED_PIN_PILOT);
       if (!pilot) throw new PinError('There is no timed PIN test to end.');
@@ -230,6 +348,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
       const userCode = node.CommandClass.COMMAND_CLASS_USER_CODE;
       const status = await getSlotStatus(userCode, PILOT_SLOT, 4_000);
       if (status === 'occupied') {
+        if (!pin) return false;
         await verifyOccupiedPin(userCode, PILOT_SLOT, pin);
         if (this.zwaveNode !== node) return false;
         await updateSlot(userCode, 'remove', PILOT_SLOT, undefined, 4_000);
@@ -243,11 +362,15 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     }
   }
 
-  async #expirePilot() {
+  async #expirePilot(retry = false) {
     this.#pilotTimer = undefined;
     try {
       if (this.#pilotPin) await this.endTimedPinPilot(this.#pilotPin.toString('ascii'));
     } catch {
+      if (!retry && this.#pilotPin) {
+        this.#pilotTimer = this.homey.setTimeout(() => this.#expirePilot(true), PILOT_CLEANUP_RETRY_MS);
+        return;
+      }
       this.#forgetPilotPin();
     }
   }
@@ -260,7 +383,11 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
   }
 
   #assertOutsidePilot(slot) {
-    if (slot === PILOT_SLOT && this.getStoreValue(TIMED_PIN_PILOT)) throw new PinError('End the timed PIN test before changing slot 20.');
+    if (this.#isPilotSlotInUse(slot)) throw new PinError('End the timed PIN test before changing slot 20.');
+  }
+
+  #isPilotSlotInUse(slot) {
+    return slot === PILOT_SLOT && Boolean(this.getStoreValue(TIMED_PIN_PILOT));
   }
 
   getClockMaintenance() {
@@ -316,8 +443,14 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     const shouldWrite = () => this.zwaveNode === node && this.#clockChecksEnabled();
     let status;
     try {
-      const result = await this.#useNode(pairedNode => retry === 'verify' ? verifyClock(pairedNode)
-        : syncClock(pairedNode, undefined, { toleranceMs: AUTO_SYNC_TOLERANCE_MS, shouldWrite }), 'clock');
+      const result = await this.#useNode(async pairedNode => {
+        const reading = await (retry === 'verify' ? verifyClock(pairedNode)
+          : syncClock(pairedNode, undefined, { toleranceMs: AUTO_SYNC_TOLERANCE_MS, shouldWrite }));
+        if (reading.lockClock?.state === 'reported' && shouldWrite()) {
+          await this.#recordHealth({ clock: clockHealth(reading.lockClock) });
+        }
+        return reading;
+      }, 'clock');
       status = result.status ?? 'unreadable';
     } catch {
       status = 'unreadable';

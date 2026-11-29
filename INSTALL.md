@@ -1,6 +1,6 @@
 # Yale Digital Lock household PINs
 
-Development build 1.4.18 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
+Development build 1.4.19 for Homey Pro on firmware 13.2.0 or later. The PIN manager is for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. It uses the app ID `com.yale.lock` and driver ID `YD01CON`.
 
 **Validation status.** A Homey Pro accepted a same-ID update from 1.4.7 to 1.4.8 and retained its paired YD-01-CON and saved Flow definitions. Version 1.4.9 adds automated tests for uncertain lock reports, delayed startup replies and independent PIN settings sessions. Confirm real PIN writes at the keypad with the door open.
 
@@ -69,7 +69,7 @@ homey app install
 homey api raw --path /api/manager/apps/app/com.yale.lock
 ```
 
-Confirm the CLI success message, app version **1.4.9**, and enabled/running state. Check the same Yale tile, device UUID, `YD01CON` driver, node ID and paired security. Open the existing Flows and verify the same device, card and token bindings. With the door open, exercise normal lock/unlock, using both Homey and a known working keypad PIN, and confirm the tile updates and the relevant existing Flows still work. Use a harmless test Flow to observe `userid` if the existing Flows have other effects. Stop before entering any new PIN if a card, the tile or secure communication is missing. [Homey CLI install options](https://apps.developer.homey.app/the-basics/getting-started/homey-cli#install-a-homey-app) · [Homey Z-Wave security](https://support.homey.app/hc/en-us/articles/22063257283100-Z-Wave-security-in-Homey)
+Confirm the CLI success message, app version **1.4.19**, and enabled/running state. Check the same Yale tile, device UUID, `YD01CON` driver, node ID and paired security. Open the existing Flows and verify the same device, card and token bindings. With the door open, exercise normal lock/unlock, using both Homey and a known working keypad PIN, and confirm the tile updates and the relevant existing Flows still work. Use a harmless test Flow to observe `userid` if the existing Flows have other effects. Stop before entering any new PIN if a card, the tile or secure communication is missing. [Homey CLI install options](https://apps.developer.homey.app/the-basics/getting-started/homey-cli#install-a-homey-app) · [Homey Z-Wave security](https://support.homey.app/hc/en-us/articles/22063257283100-Z-Wave-security-in-Homey)
 
 If no Yale device exists and the lock is still on SmartThings, use a working master PIN and the Yale module guide. With the door open, start exclusion on SmartThings, or use **Remove Any Node** in Homey Developer Tools if the old hub is unavailable, then enter `master PIN # → 4 # → 3 #` at the lock. Once the lock is unpaired, or if it was already unpaired, start Homey’s Yale Digital Lock **YD-01-CON Smart Living** inclusion, then enter `master PIN # → 4 # → 1 #`. If Homey asks for an S2 PIN, enter the digits from the module’s DSK label locally. Check secure inclusion and the Yale driver before trying the PIN form. If you already recovered the master PIN, use it. If it is still lost, check the reset instructions for your lock revision before moving it. A lock factory reset erases household PINs, cards, tags and fobs. [Yale Z-Wave Module 2 guide, Keyless Connected section](https://yalehome.co.uk/media/wysiwyg/Z-wave-module-manual.pdf) · [Yale Keyless support](https://yalehome.co.uk/support/product-support/keyless/)
 
@@ -98,6 +98,16 @@ The diagnostic reports schedule support. Homey access windows still require live
 Keep the door open with another way in. In **Timed PIN access**, select **Check test slot** and confirm slot 20 is free. Enter a fresh PIN and choose **Start timed test**. Homey requires slot 20, its schedule entry and the lock clocks to pass preflight. Continue after Homey confirms the exact PIN and schedule. Try once before the displayed GMT window, once inside it, and once after. Check that your usual PIN still grants entry.
 
 Re-enter the temporary PIN and choose **End test and clear slot 20** after the last attempt. Homey tries to clean up automatically two minutes after the window closes while the app is running. You can also end the test immediately if it behaves unexpectedly. If Homey restarts or cannot confirm cleanup, re-enter the temporary PIN and use **End test** again. If you need to remove it at the keypad, use the Yale master PIN menu **Delete User Code** for slot 20 only, then recheck the slot and schedule in Homey. [Yale Keyless support](https://yalehome.co.uk/support/product-support/keyless/)
+
+## Check the last attempt and lock health
+
+In **Lock health → Check last PIN attempt**, look for the stage, send outcome and lock read-back. Homey keeps only the latest diagnostic in memory and omits the digits. Send confirmation and an exact PIN match are separate. Use a free slot between 2 and 10 for the first plain PIN write test if slot 1 is occupied. Confirm that the temporary PIN works with the door open, then remove it and verify cleanup before starting the timed test. Use **Read battery and clock** for timestamped readings. Homey labels a reading as **Last verified** if a fresh check fails.
+
+## Trigger a Flow from a named slot
+
+Save a name for an occupied slot and choose **Unlocked by a named keypad slot** as your Flow trigger. Use **Slot name** or numeric **User ID** in a notification. To act for only one person, filter by **User ID** so renaming the slot does not affect the filter. The existing **Unlocked by user** card still emits its numeric **User ID**. Home Assistant’s Z-Wave examples show how to use keypad events and slot IDs in automations. [Home Assistant Z-Wave events](https://www.home-assistant.io/integrations/zwave_js/#events)
+
+This build shows the last verified daily schedule for each checked slot. Recurring edits require keypad checks on this module in GMT and BST and a clock recovery test after battery replacement. The app is designed for one window within a day on the chosen weekdays. The lock must enforce it even with Homey offline. Homey reports the module's advertised count separately from the one schedule entry the app checks. [Keymaster access windows](https://github.com/FutureTense/keymaster) · [Yale model certification](https://manual.zwave.eu/backend/make.php?cert=ZC10-17115874&lang=en&sku=YD-01-CON)
 
 ### Keep the lock clock in sync
 

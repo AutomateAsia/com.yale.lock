@@ -30,7 +30,8 @@ module.exports = {
 
   async manageHouseholdPins({ homey, body }) {
     const operation = body?.operation;
-    const scope = ['update', 'rename', 'verify-pin-name', 'compare-pin', 'sync-clock', 'set-clock-maintenance', 'pilot-start', 'pilot-end'].includes(operation) ? 'write' : 'read';
+    const scope = ['update', 'rename', 'verify-pin-name', 'compare-pin', 'sync-clock', 'set-clock-maintenance',
+      'pilot-start', 'pilot-end', 'set-recurring-access'].includes(operation) ? 'write' : 'read';
     if (!claimGrant(homey.settings, body?.proof, scope)) {
       return { code: 'pin-session-expired', error: 'This PIN session is no longer valid. Try again from Yale Digital Lock app settings.' };
     }
@@ -50,11 +51,26 @@ module.exports = {
 
     const { device } = match;
     const { slot } = body;
+    if (operation === 'pin-diagnostic') return device.getPinDiagnostics();
+    if (operation === 'health') {
+      try {
+        return await device.checkLockHealth();
+      } catch (error) {
+        return { error: error instanceof PinError ? error.message : 'Homey could not check lock health.' };
+      }
+    }
     if (operation === 'compare-pin' || operation === 'slot-schedule') {
       try {
         return operation === 'compare-pin' ? await device.compareHouseholdPin(slot, body.pin) : await device.getHouseholdSchedule(slot);
       } catch (error) {
         return { error: error instanceof PinError ? error.message : 'Homey could not check this slot.' };
+      }
+    }
+    if (operation === 'set-recurring-access') {
+      try {
+        return { ...await device.setRecurringAccess(slot, body.window, body.expected), editable: true };
+      } catch (error) {
+        return { error: error instanceof PinError ? error.message : 'Homey could not verify the schedule change. Check the slot before trying again.' };
       }
     }
     if (['pilot-status', 'pilot-start', 'pilot-end'].includes(operation)) {

@@ -46,5 +46,8 @@
   },
   "1.4.18": {
     "en": "Show whether the lock verified a replacement PIN and offer a read-only check when verification is still needed."
+  },
+  "1.4.19": {
+    "en": "Show PIN write diagnostics, verified schedule and health readings, and a named keypad-slot Flow card."
   }
 }

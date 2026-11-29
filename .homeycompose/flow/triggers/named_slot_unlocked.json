@@ -1,0 +1,21 @@
+{
+  "title": { "en": "Unlocked by a named keypad slot" },
+  "hint": { "en": "Use the slot name in your Flow to identify who used the keypad." },
+  "tokens": [
+    {
+      "name": "username",
+      "type": "string",
+      "title": { "en": "Slot name" },
+      "example": { "en": "Alex" }
+    },
+    {
+      "name": "userid",
+      "type": "number",
+      "title": { "en": "User ID" },
+      "example": { "en": "1" }
+    }
+  ],
+  "args": [
+    { "name": "device", "type": "device", "filter": "driver_id=YD01CON" }
+  ]
+}
