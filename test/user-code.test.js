@@ -15,6 +15,26 @@ test('compares a supplied PIN with live read-back without returning digits or wr
   assert.deepEqual(await compare('******'), { status: 'occupied', comparison: 'unverified' });
 });
 
+test('retries a missed PIN comparison read once without writing', async () => {
+  let reads = 0;
+  const userCode = lock(async fields => {
+    assert.deepEqual(fields, { 'User Identifier': 1 });
+    reads += 1;
+    return reads === 1 ? undefined : report(1, 'Occupied', Buffer.from(PIN));
+  }, () => assert.fail('Must not write'));
+  assert.deepEqual(await compareOccupiedPin(userCode, 1, PIN, 60), { status: 'occupied', comparison: 'matches' });
+  assert.equal(reads, 2);
+  assert.equal(userCode.listenerCount('report'), 0);
+});
+
+test('stops after a second read error and does not expose the radio error details', async () => {
+  let reads = 0;
+  const userCode = lock(async () => { reads += 1; throw new Error(PIN); });
+  await assert.rejects(compareOccupiedPin(userCode, 1, PIN, 30), error =>
+    error.message.includes('PIN check is unverified') && !error.message.includes(PIN));
+  assert.equal(reads, 2);
+});
+
 function report(slot, status, code) {
   return { 'User Identifier': slot, 'User ID Status': status, USER_CODE: code };
 }

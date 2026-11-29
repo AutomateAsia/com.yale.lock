@@ -40,5 +40,8 @@
   },
   "1.4.16": {
     "en": "Verify an entered PIN and check the selected slot’s daily schedule without changing either."
+  },
+  "1.4.17": {
+    "en": "Give saved PIN checks more time and retry a missed Z-Wave read once."
   }
 }
