@@ -31,5 +31,8 @@
   },
   "1.4.13": {
     "en": "Improve PIN settings contrast and keep the slot name when the first PIN confirmation is delayed."
+  },
+  "1.4.14": {
+    "en": "Check read-back for the reserved timed PIN pilot slot."
   }
 }

@@ -5,6 +5,25 @@ const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const { diagnoseSchedules, syncClock } = require('../lib/schedule-diagnostic');
 
+test('pilot schedule reads only slot 20 and checks the returned schedule identifiers', async () => {
+  const schedule = Object.assign(new EventEmitter(), {
+    async SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET(fields) {
+      assert.deepEqual(fields, { 'User Identifier': 20, 'Schedule Slot ID': 1 });
+      this.emit('report', { name: 'SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_REPORT' },
+        { 'User Identifier': 1, 'Schedule Slot ID': 1, 'Week Day Bitmask': 0 });
+      return { 'User Identifier (Raw)': Buffer.from([20]), 'Schedule Slot ID': 1, 'Week Day Bitmask': 0 };
+    },
+    SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_SET: () => assert.fail('A pilot check must not write'),
+  });
+  assert.deepEqual(await diagnoseSchedules(nodeWith(schedule), 10, 'pilot-schedule'),
+    { pinSlot: 20, schedule: { state: 'empty' } });
+  schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET = async () => ({ 'User Identifier': 1, 'Schedule Slot ID': 1,
+    'Week Day Bitmask': 0, 'Private Data': 1421 });
+  const unknown = await diagnoseSchedules(nodeWith(schedule), 5, 'pilot-schedule');
+  assert.equal(unknown.schedule.reason, 'unexpected-report');
+  assert.doesNotMatch(JSON.stringify(unknown), /1421/);
+});
+
 const COUNT_GET = 'SCHEDULE_ENTRY_TYPE_SUPPORTED_GET';
 const COUNT_REPORT = 'SCHEDULE_ENTRY_TYPE_SUPPORTED_REPORT';
 const CLOCK_GET = 'TIME_PARAMETERS_GET';
