@@ -498,10 +498,13 @@ async function onHomeyReady(Homey) {
     if (result && result.code !== 'pin-verification-required') return result;
 
     showProgress();
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      const result = await writeSlot({ operation: 'recheck-pin-update', slot: request.slot, pin: request.pin, receipt: proof });
-      if (result.code !== 'pin-recheck-waiting') return result;
+    let delay = 2000;
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, delay));
+      result = await writeSlot({ operation: 'recheck-pin-update', slot: request.slot, pin: request.pin, receipt: proof });
+      if (result.code === 'pin-recheck-retry') delay = 4000;
+      else if (result.code === 'pin-recheck-waiting') delay = 2000;
+      else return result;
     }
     throw new Error('The follow-up PIN check timed out.');
   }

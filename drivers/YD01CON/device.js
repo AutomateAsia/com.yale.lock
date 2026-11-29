@@ -22,6 +22,7 @@ const LOCK_HEALTH = 'verifiedLockHealth';
 const RECURRING_ACCESS_VALIDATED = false;
 const MINUTE = 60_000;
 const PIN_RECHECK_MS = 90_000;
+const MAX_PIN_RECHECKS = 3;
 const pinRecheckKey = randomBytes(32);
 
 function pinDigest(pin) {
@@ -143,11 +144,11 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
       if (receipt && ['add', 'replace', 'remove'].includes(action)) {
         if (action !== 'remove') validatePin(pin);
         this.#pendingPinUpdate = { receipt, action, slot, label, expiresAt: Date.now() + PIN_RECHECK_MS,
-          digest: action === 'remove' ? undefined : pinDigest(pin) };
+          digest: action === 'remove' ? undefined : pinDigest(pin), rechecks: 0 };
       }
       let status;
       try {
-        status = await this.#writePin(node, action, slot, pin, undefined, Boolean(label));
+        status = await this.#writePin(node, action, slot, pin);
       } catch (error) {
         if (error.code !== PIN_VERIFICATION_REQUIRED) this.#pendingPinUpdate = undefined;
         throw error;
@@ -173,28 +174,30 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
       if (!timingSafeEqual(pinDigest(pin), attempt.digest)) throw new PinError(UNVERIFIED_PIN);
     }
     return this.#useNode(async node => {
-      this.#pendingPinUpdate = undefined;
       const userCode = node?.CommandClass.COMMAND_CLASS_USER_CODE;
       const trace = attempt.trace;
-      if (removing) {
-        const status = await getSlotStatus(userCode, slot);
-        trace.followUpRead = status;
-        if (status !== 'free') {
-          const message = status === 'occupied' ? 'The lock still reports this slot as occupied.' : UNVERIFIED_REMOVAL;
-          throw new PinError(message, status);
-        }
+      trace.rechecks = ++attempt.rechecks;
+      trace.followUpRead = 'no-usable-report';
+      let status;
+      let comparison;
+      try {
+        if (removing) status = await getSlotStatus(userCode, slot);
+        else ({ status, comparison } = await compareOccupiedPin(userCode, slot, pin));
+      } catch {
+        status = 'unknown';
+      }
+      trace.followUpRead = status === 'unknown' ? 'no-usable-report' : comparison === 'unverified' ? status : comparison ?? status;
+      if (removing ? status === 'free' : comparison === 'matches') {
+        this.#pendingPinUpdate = undefined;
         trace.result = 'verified';
         return this.#finishPinUpdate(attempt.action, slot, attempt.label, status);
       }
-      const { status, comparison } = await compareOccupiedPin(userCode, slot, pin);
-      trace.followUpRead = comparison === 'unverified' ? status : comparison;
-      if (comparison !== 'matches') {
-        const message = status === 'free' ? 'The lock reports that this slot is free. The new PIN was not confirmed.'
+      const message = removing ? (status === 'occupied' ? 'The lock still reports this slot as occupied.' : UNVERIFIED_REMOVAL)
+        : status === 'free' ? 'The lock reports that this slot is free. The new PIN was not confirmed.'
           : comparison === 'different' ? 'The lock reports a different PIN for this slot.' : UNVERIFIED_PIN;
-        throw new PinError(message, status);
-      }
-      trace.result = 'verified';
-      return this.#finishPinUpdate(attempt.action, slot, attempt.label, status);
+      if (attempt.rechecks < MAX_PIN_RECHECKS) throw new PinError(message, status, 'pin-recheck-retry');
+      this.#pendingPinUpdate = undefined;
+      throw new PinError(message, status);
     });
   }
 
@@ -238,7 +241,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     return { write: this.#lastPinWrite, pilot: this.#lastPilotAttempt };
   }
 
-  async #writePin(node, action, slot, pin, timeoutMs, followUpRead = false) {
+  async #writePin(node, action, slot, pin, timeoutMs) {
     const attempt = {
       action: ['add', 'replace', 'remove'].includes(action) ? action : 'invalid',
       slot: Number.isInteger(slot) && slot >= 1 && slot <= 20 ? slot : undefined,
@@ -247,7 +250,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     this.#lastPinWrite = attempt;
     try {
       const status = await updateSlot(node?.CommandClass.COMMAND_CLASS_USER_CODE, action, slot, pin, timeoutMs,
-        { followUpRead, observe: fields => Object.assign(attempt, fields) });
+        { observe: fields => Object.assign(attempt, fields) });
       attempt.result = 'verified';
       return status;
     } catch (error) {

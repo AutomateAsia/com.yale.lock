@@ -663,13 +663,17 @@ test('the replacement result keeps an exact PIN match visible when Homey cannot 
   assert.equal(element('name').value, 'Family');
 });
 
-test('Add, Replace and Remove recheck a missed reply, with one radio write per change', async () => {
+test('named Add, Replace and Remove recover after another missed recheck, with one radio write each', async () => {
   const userCode = workingUserCode();
   const getCode = userCode.USER_CODE_GET;
   const setCode = userCode.USER_CODE_SET;
   let writes = 0;
   let missedReads = 0;
-  userCode.USER_CODE_SET = async fields => { writes += 1; missedReads = 2; await setCode(fields); };
+  userCode.USER_CODE_SET = async fields => {
+    writes += 1;
+    missedReads = writes === 3 ? 3 : 4;
+    await setCode(fields);
+  };
   userCode.USER_CODE_GET = async fields => {
     if (missedReads > 0) { missedReads -= 1; throw new Error('Immediate read missed'); }
     return getCode(fields);
@@ -681,7 +685,7 @@ test('Add, Replace and Remove recheck a missed reply, with one radio write per c
   const element = await renderForm(async (path, request) => {
     if (request.operation === 'recheck-pin-update') {
       rechecked.push(request.slot);
-      const message = rechecked.length === 2 ? element('replacement-detail') : element('feedback');
+      const message = writes === 2 ? element('replacement-detail') : element('feedback');
       assert.match(message.textContent, /Reading slot 2 again/);
     }
     return call(path, request);
@@ -700,18 +704,44 @@ test('Add, Replace and Remove recheck a missed reply, with one radio write per c
   const nextSession = await pinManager(device);
   assert.deepEqual(await nextSession('status', { slot: 2 }), { status: 'occupied', name: 'Alex' });
   element('replace').fire('click');
-  element('name').value = '';
+  element('name').value = 'Robin';
   element('pin').value = '003170';
   await element('pin-form').fire('submit');
   assert.equal(element('replacement-title').textContent, 'New PIN verified');
-  assert.equal(device.getHouseholdSlotName(2), '');
-  await nextSession('rename', { slot: 2, name: 'Alex' });
+  assert.equal(device.getHouseholdSlotName(2), 'Robin');
   await element('remove').fire('click');
   assert.match(element('feedback').textContent, /slot is free/);
   assert.equal(device.getHouseholdSlotName(2), '');
   assert.equal(writes, 3);
-  assert.deepEqual(rechecked, [2, 2, 2]);
+  assert.deepEqual(rechecked, [2, 2, 2, 2, 2, 2]);
   assert.doesNotMatch(JSON.stringify({ settings: [...settings.values()], diagnostics: device.getPinDiagnostics(), logs: device.logs }), /001408|003170/);
+});
+
+test('a named PIN can still be verified more than two seconds into the first read', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const userCode = workingUserCode();
+  const setCode = userCode.USER_CODE_SET;
+  const getCode = userCode.USER_CODE_GET;
+  const checking = Promise.withResolvers();
+  const report = Promise.withResolvers();
+  let wrote = false;
+  let verificationReads = 0;
+  userCode.USER_CODE_SET = async fields => { await setCode(fields); wrote = true; };
+  userCode.USER_CODE_GET = async fields => {
+    if (!wrote) return getCode(fields);
+    verificationReads += 1;
+    checking.resolve();
+    return report.promise;
+  };
+  const { device } = simulate('YD01CON', { userCode });
+  await device.onInit();
+  const updating = device.updateHouseholdSlot('add', 2, '001408', 'Alex');
+  await checking.promise;
+  t.mock.timers.tick(3000);
+  report.resolve(await getCode({ 'User Identifier': 2 }));
+  assert.equal(await updating, 'occupied');
+  assert.equal(verificationReads, 1);
+  assert.equal(device.getHouseholdSlotName(2), 'Alex');
 });
 
 test('the settings page keeps a name draft across a lost response, slot recheck and rename', async () => {

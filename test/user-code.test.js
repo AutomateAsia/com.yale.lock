@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
-const { compareOccupiedPin, getSlotStatus, updateSlot, UNVERIFIED_PIN, UNVERIFIED_REMOVAL, UNREADABLE_SLOT } = require('../lib/user-code');
+const { compareOccupiedPin, getSlotStatus, updateSlot, verifyOccupiedPin, UNVERIFIED_PIN, UNVERIFIED_REMOVAL, UNREADABLE_SLOT } = require('../lib/user-code');
 
 const PIN = '004207';
 
@@ -210,5 +210,17 @@ test('ignores a report from before the requested read and times out on a wrong s
   const reading = getSlotStatus(userCode, 7, 5);
   userCode.emit('report', { name: 'USER_CODE_REPORT' }, report(7, 0));
   await assert.rejects(reading, { message: UNREADABLE_SLOT, status: 'unknown' });
+  assert.equal(userCode.listenerCount('report'), 0);
+});
+
+test('a late GET result cannot change the observation after a verification timeout', async () => {
+  const late = Promise.withResolvers();
+  const userCode = lock(() => late.promise);
+  const observations = [];
+  await assert.rejects(verifyOccupiedPin(userCode, 7, PIN, 5, value => observations.push(value)),
+    { message: UNREADABLE_SLOT, status: 'unknown' });
+  late.resolve(report(7, 1, PIN));
+  await new Promise(setImmediate);
+  assert.deepEqual(observations, []);
   assert.equal(userCode.listenerCount('report'), 0);
 });
