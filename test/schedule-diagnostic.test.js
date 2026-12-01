@@ -4,7 +4,24 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const { diagnoseSchedules, syncClock } = require('../lib/schedule-diagnostic');
-const { readUserSchedule, writePilotSchedule } = require('../lib/daily-schedule');
+const { matchesSchedule, readUserSchedule, writePilotSchedule } = require('../lib/daily-schedule');
+const { createPilotWindow } = require('../lib/pilot-window');
+
+test('pilot programs a two-minute native window and tests a three-minute UK window in GMT and BST', () => {
+  for (const [date, utcHour] of [['2026-12-01', '09'], ['2026-07-07', '08']]) {
+    const window = createPilotWindow(Date.parse(`${date}T${utcHour}:56:45Z`));
+    assert.deepEqual(window.programmedSchedule, { days: 4, hour: 10, minute: 0, duration: 2 });
+    assert.equal(window.endAt - window.startAt, 180_000);
+    assert.equal(window.endAt - window.programmedEndAt, 60_000);
+    assert.equal(window.cleanupAt - window.endAt, 120_000);
+    const report = { state: 'configured', ...window.programmedSchedule };
+    assert.equal(matchesSchedule(report, window), true);
+    assert.equal(matchesSchedule({ ...report, duration: 3 }, window), false);
+  }
+  assert.throws(() => createPilotWindow(Date.parse('2026-07-07T22:55:00Z')), /after midnight/);
+  assert.throws(() => createPilotWindow(Date.parse('2026-03-29T00:55:00Z')), /clock change/);
+  assert.throws(() => createPilotWindow(Date.parse('2026-10-25T00:55:00Z')), /clock change/);
+});
 
 test('reads the schedule for the requested household slot only', async () => {
   const schedule = Object.assign(new EventEmitter(), {
@@ -36,7 +53,7 @@ test('pilot schedule reads only slot 20 and checks the returned schedule identif
   assert.doesNotMatch(JSON.stringify(unknown), /1421/);
 });
 
-test('the pilot schedule waits for exact slot 20 read-back without sending another schedule write', async t => {
+test('the original pilot journal remains readable and preserves an exact schedule match for recovery', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const startAt = Date.parse('2026-11-29T22:30:00Z');
   let saved;

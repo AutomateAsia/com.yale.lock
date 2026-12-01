@@ -7,7 +7,8 @@ const { PinError, PIN_VERIFICATION_REQUIRED, PIN_VERIFIED_NAME_UNSAVED, UNVERIFI
 const { canSyncClock, diagnoseSchedules, syncClock, verifyClock } = require('../../lib/schedule-diagnostic');
 const { PILOT_SLOT, PILOT_RECHECK_DELAYS_MS, matchesSchedule, readPilotSchedule, writePilotSchedule } = require('../../lib/daily-schedule');
 const { clockHealth, decodeBattery, readBattery } = require('../../lib/lock-health');
-const { changeRecurringSchedule, inspectRecurringSchedule, parseRecurringWindow } = require('../../lib/recurring-access');
+const { createPilotWindow } = require('../../lib/pilot-window');
+const { assertCurrentScheduleClock, changeRecurringSchedule, inspectRecurringSchedule, parseRecurringWindow } = require('../../lib/recurring-access');
 
 const AUTO_SYNC_KEY = 'automaticClockSync';
 const CLOCK_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
@@ -407,6 +408,9 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
   }
 
   async syncTimedAccessClock() {
+    if (this.getStoreValue(TIMED_PIN_PILOT)) {
+      throw new PinError('End the timed PIN test before syncing the lock clock.');
+    }
     return this.#useNode(syncClock, 'clock');
   }
 
@@ -433,22 +437,9 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
       if (this.getStoreValue(TIMED_PIN_PILOT)) throw new PinError('End the existing timed PIN test first.');
       const { dayField } = await this.#checkPilotSlot(node);
       attempt.phase = 'checking-clocks';
-      const clock = (await diagnoseSchedules(node, undefined, 'clock')).lockClock?.value;
-      const local = (await diagnoseSchedules(node, undefined, 'time')).lockClock?.value;
-      const now = Date.now();
-      const utc = clock ? Date.parse(clock.replace(' ', 'T') + 'Z') : NaN;
-      const localTime = clock && local ? Date.parse(clock.slice(0, 10) + 'T' + local + 'Z') : NaN;
-      if (!(Math.abs(now - utc) <= 15_000 && Math.abs(now - localTime) <= 15_000)) {
-        throw new PinError('Check timed access and sync the lock clock before starting this GMT test.');
-      }
-      const startAt = (Math.ceil(now / MINUTE) + 3) * MINUTE;
-      const endAt = startAt + 3 * MINUTE;
-      const cleanupAt = endAt + 2 * MINUTE;
-      if (new Date(now).getUTCDate() !== new Date(cleanupAt).getUTCDate()) {
-        throw new PinError('Start the timed PIN test after midnight GMT.');
-      }
+      await assertCurrentScheduleClock(node, 5_000);
+      const pilot = { state: 'preparing', ...createPilotWindow(Date.now()) };
       if (this.zwaveNode !== node) throw new PinError('Homey lost the paired node. Start again when it is available.');
-      const pilot = { state: 'preparing', startAt, endAt, cleanupAt };
       await this.setStoreValue(TIMED_PIN_PILOT, pilot);
       this.#pilotPin = Buffer.from(pin, 'ascii');
       let mayHaveAdded = false;
@@ -471,7 +462,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
         const ready = { ...pilot, state: 'ready' };
         await this.setStoreValue(TIMED_PIN_PILOT, ready);
         attempt.phase = 'ready';
-        this.#pilotTimer = this.homey.setTimeout(() => this.#expirePilot(), Math.max(1, cleanupAt - Date.now()));
+        this.#pilotTimer = this.homey.setTimeout(() => this.#expirePilot(), Math.max(1, pilot.cleanupAt - Date.now()));
         return { ...ready, slot: PILOT_SLOT };
       } catch {
         const phase = attempt.phase;
@@ -636,7 +627,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
 
   async #runClockCheck() {
     if (!this.#clockChecksEnabled()) return;
-    if (this.#nodeOperationInProgress) {
+    if (this.#nodeOperationInProgress || this.getStoreValue(TIMED_PIN_PILOT)) {
       this.#queueClockCheck(CLOCK_RETRY_DELAY_MS);
       return;
     }

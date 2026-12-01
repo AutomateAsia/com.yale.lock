@@ -1097,6 +1097,12 @@ test('automatic clock sync handles a lost read and a delayed write read-back wit
   assert.equal(device.getClockMaintenance().lastCheck.status, 'synchronised');
   assert.equal(writes, 1);
   assert.deepEqual(pending(), [6 * 60 * 60_000]);
+  device.store.set('timedPinPilot', { state: 'ready' });
+  await runCheck();
+  assert.equal(reads, 4);
+  assert.equal(writes, 1);
+  assert.deepEqual(pending(), [60_000]);
+  device.store.delete('timedPinPilot');
   device.onUninit();
 });
 
@@ -1161,22 +1167,57 @@ async function simulateTimedPinPilot(t) {
   return { ...fixture, now, writes, schedule };
 }
 
-test('timed PIN pilot programs and cleans up only the free test slot with exact read-back', async t => {
-  const { device, writes, pending, now } = await simulateTimedPinPilot(t);
+test('timed PIN pilot programs the earlier cutoff and cleans up only the free test slot with exact read-back', async t => {
+  const { device, writes, pending, now, schedule } = await simulateTimedPinPilot(t);
   assert.deepEqual(await device.getTimedPinPilot(), { state: 'available', slot: 20 });
   const result = await device.startTimedPinPilot('004207');
   assert.equal(result.state, 'ready');
   assert.equal(result.startAt, Date.parse('2026-11-29T20:24:00Z'));
   assert.equal(result.endAt, result.startAt + 180_000);
+  assert.equal(result.programmedEndAt, result.endAt - 60_000);
+  assert.equal((await schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET({
+    'User Identifier': 20, 'Schedule Slot ID': 1,
+  }))['Duration Minute'], 2);
   assert.deepEqual(pending(), [result.cleanupAt - now]);
   assert.equal(await device.getHouseholdSlotStatus(1), 'occupied');
   assert.equal(await device.getHouseholdSlotStatus(20), 'occupied');
   await assert.rejects(device.updateHouseholdSlot('remove', 20), /End the timed PIN test/);
+  await assert.rejects(device.syncTimedAccessClock(), /End the timed PIN test before syncing/);
   assert.doesNotMatch(JSON.stringify(device.writes), /004207/);
   assert.deepEqual(await device.endTimedPinPilot('004207'), { state: 'cleared', slot: 20 });
   assert.deepEqual(writes, ['Occupied', 'Available (not set)']);
   assert.equal(await device.getHouseholdSlotStatus(20), 'free');
   assert.deepEqual(await device.getTimedPinPilot(), { state: 'available', slot: 20 });
+});
+
+test('the pilot rejects a clock outside its five-second tolerance and recurring edits remain gated', async t => {
+  const { device, writes } = await simulateTimedPinPilot(t);
+  device.zwaveNode.CommandClass.COMMAND_CLASS_TIME.TIME_GET = async () =>
+    ({ 'Hour Local Time': 20, 'Minute Local Time': 20, 'Second Local Time': 39 });
+  await assert.rejects(device.startTimedPinPilot('004207'), /lock clock must match/);
+  await assert.rejects(device.setRecurringAccess(1, { days: 4, starts: '10:00', ends: '12:00' }, null), /awaiting keypad/);
+  assert.deepEqual(writes, []);
+  assert.equal(device.getStoreValue('timedPinPilot'), undefined);
+});
+
+test('the settings page displays separate programmed and keypad cutoff times', async t => {
+  const { device } = await simulateTimedPinPilot(t);
+  const { call, settings } = appSettings([device]);
+  const element = await renderForm(call, undefined, settings);
+  await element('pilot-check').fire('click');
+  element('pilot-pin').value = '004207';
+  await element('pilot-form').fire('submit');
+  assert.match(element('pilot-status').textContent, /20:24:00 GMT to 20:27:00 GMT/);
+  assert.match(element('pilot-status').textContent, /Yale received 20:26:00 GMT/);
+  assert.equal(element('pilot-plan').hidden, false);
+  const instructions = element('pilot-plan').children.map(item => item.textContent);
+  assert.match(instructions[2], /20:26:40 GMT.*Expect acceptance/);
+  assert.match(instructions[3], /20:27:20 GMT.*Expect rejection/);
+  assert.equal(element('pilot-pin').value, '');
+  element('pilot-pin').value = '004207';
+  await element('pilot-form').fire('submit');
+  assert.equal(element('pilot-plan').hidden, true);
+  assert.match(element('pilot-status').textContent, /slot 20 is free/);
 });
 
 test('an unverified schedule rolls back the temporary PIN and leaves slot 1 occupied', async t => {
@@ -1248,4 +1289,30 @@ test('recovery can finish a pilot after the PIN was removed and the app lost the
   assert.equal(pilot.pinRequired, false);
   assert.deepEqual(await device.endTimedPinPilot(''), { state: 'cleared', slot: 20 });
   assert.deepEqual(writes, ['Occupied', 'Available']);
+});
+
+test('an update can clean up an older pilot recorded with the full window', async t => {
+  const { device, schedule, writes } = await simulateTimedPinPilot(t);
+  const startAt = Date.parse('2026-11-29T20:24:00Z');
+  const endAt = startAt + 180_000;
+  const selectors = { 'User Identifier': 20, 'Schedule Slot ID': 1 };
+  const previous = { 'Week Day Bitmask': 1, 'Start Hour': 20, 'Start Minute': 24,
+    'Duration Hour': 0, 'Duration Minute': 3 };
+  const set = schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_SET;
+  const get = schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET;
+  let erased = false;
+  schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET = fields => erased
+    ? get(fields) : { ...fields, ...previous };
+  schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_SET = async fields => {
+    assert.equal(fields['Set Action'], 0);
+    erased = true;
+    await set(fields);
+  };
+  device.store.set('timedPinPilot', { state: 'ready', startAt, endAt, cleanupAt: endAt + 120_000 });
+  const status = await device.getTimedPinPilot();
+  assert.equal(status.state, 'cleanup-needed');
+  assert.equal(status.pinRequired, false);
+  assert.deepEqual(await device.endTimedPinPilot(''), { state: 'cleared', slot: 20 });
+  assert.deepEqual(writes, []);
+  assert.equal((await schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET(selectors))['Week Day Bitmask'], 0);
 });

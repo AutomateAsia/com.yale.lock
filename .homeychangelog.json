@@ -70,5 +70,8 @@
   },
   "1.4.26": {
     "en": "Track the Keyless Connected battery level in Insights and on a dashboard widget, and alert when the lock reports low battery."
+  },
+  "1.4.27": {
+    "en": "Test a one-minute-earlier programmed cutoff on the lock and show precise UK keypad check times."
   }
 }

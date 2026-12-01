@@ -1,6 +1,6 @@
 # Yale Digital Lock household PINs
 
-Development build 1.4.26 for Homey Pro on firmware 13.2.0 or later. The PIN manager and battery tracking are for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. The app ID is `com.yale.lock` and the driver ID is `YD01CON`.
+Development build 1.4.27 for Homey Pro on firmware 13.2.0 or later. The PIN manager and battery tracking are for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. The app ID is `com.yale.lock` and the driver ID is `YD01CON`.
 
 **Validation status.** A Homey Pro accepted a same-ID update from 1.4.7 to 1.4.8 and retained its paired YD-01-CON and saved Flow definitions. Version 1.4.9 adds automated tests for uncertain lock reports, delayed startup replies and independent PIN settings sessions. Confirm real PIN writes at the keypad with the door open.
 
@@ -95,7 +95,16 @@ The diagnostic reports schedule support. Homey access windows still require live
 
 ### Test one temporary PIN
 
-Keep the door open with another way in. In **Timed PIN access**, select **Check test slot** and confirm slot 20 is free. Enter a fresh PIN and choose **Start timed test**. Homey requires slot 20, its schedule entry and the lock clocks to pass preflight. Continue after Homey confirms the exact PIN and schedule. Homey will make spaced read-back checks for both the PIN and the schedule during setup and cleanup if a reply is missed. Try once before the displayed GMT window, once inside it, and once after. Check that your usual PIN still grants entry.
+Keep the door open with another way in. In **Timed PIN access**, select **Check test slot** and confirm slot 20 is free. Enter a fresh PIN and choose **Start timed test**. Homey requires an empty slot and schedule, and checks that the lock's UTC and UK local clocks both agree within five seconds. Start the test after midnight or a UK clock change if the entire test will cross that boundary.
+
+Homey programs the lock to end the window one minute earlier than the displayed cutoff. This tests the possibility that the lock includes its programmed end minute. Continue after **Lock read-back matched** appears. The app shows the end time sent to the lock and the UK keypad check times.
+
+1. Try before the displayed start. Expect rejection.
+2. Try inside the window. Expect acceptance.
+3. Try 20 seconds before the displayed cutoff. Expect acceptance.
+4. Try 20 seconds after the displayed cutoff. Expect rejection.
+
+Record the result of each attempt before clearing the PIN. Let the lock relock between attempts. If the PIN works after cutoff, end the test and record when it happened. Check that your usual PIN still grants entry after cleanup.
 
 Re-enter the temporary PIN and choose **End test and clear slot 20** after the last attempt. Homey tries to clean up automatically two minutes after the window closes while the app is running. You can also end the test immediately if it behaves unexpectedly. If Homey restarts or cannot confirm cleanup, re-enter the temporary PIN and use **End test** again. If you need to remove it at the keypad, use the Yale master PIN menu **Delete User Code** for slot 20 only, then recheck the slot and schedule in Homey. [Yale Keyless support](https://yalehome.co.uk/support/product-support/keyless/)
 
@@ -129,7 +138,7 @@ Select the paired devices and notification recipient in your own Homey. The door
 
 This build shows the last verified daily schedule for each checked slot. Recurring edits require keypad checks on this module in GMT and BST and a clock recovery test after battery replacement. The app is designed for one window within a day on the chosen weekdays. The lock must enforce it even with Homey offline. Homey reports the module's advertised count separately from the one schedule entry the app checks. [Keymaster access windows](https://github.com/FutureTense/keymaster) · [Yale model certification](https://manual.zwave.eu/backend/make.php?cert=ZC10-17115874&lang=en&sku=YD-01-CON)
 
-For the next supervised pilot, use an expendable slot to test whether programming the end one minute earlier makes the user-facing cutoff reliable. Check before, inside and after the window while the test PIN is still present. Verify PIN and schedule cleanup, including recovery after an app restart. At the next normal battery replacement, verify a fresh battery reading, clock recovery and household PIN operation.
+The supervised cutoff pilot tests whether an earlier programmed end can support a weekly schedule such as Tuesday from 10 am to noon UK time. Verify the keypad result in GMT and BST and with Homey offline before enabling recurring edits. Verify PIN and schedule cleanup, including recovery after an app restart. At the next normal battery replacement, verify a fresh battery reading, clock recovery and household PIN operation.
 
 ### Keep the lock clock in sync
 
