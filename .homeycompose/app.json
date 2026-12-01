@@ -1,15 +1,14 @@
 {
   "id": "com.yale.lock",
-  "sdk": 2,
+  "sdk": 3,
   "name": {
     "en": "Yale Digital Lock"
   },
   "description": {
     "en": "Adds support for Yale Digital Locks"
   },
-  "category": "security",
-  "version": "1.2.0",
-  "compatibility": ">=1.5.0",
+  "version": "1.4.27",
+  "compatibility": ">=13.2.0",
   "author": {
     "name": "Mike Lim",
     "email": "mike.lim@automate.asia"
@@ -34,5 +33,17 @@
   "images": {
     "large": "/assets/images/large.jpg",
     "small": "/assets/images/small.jpg"
-  }
+  },
+  "category": "security",
+  "brandColor": "#17604b",
+  "platforms": [
+    "local"
+  ],
+  "api": {
+    "startPinSession": { "method": "POST", "path": "/household-pins/session" },
+    "manageHouseholdPins": { "method": "POST", "path": "/household-pins" }
+  },
+  "categories": [
+    "security"
+  ]
 }

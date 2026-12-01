@@ -1,5 +1,77 @@
 {
   "1.2.0": {
     "en": "Updated meshdriver, added new model for YD-01-CON"
+  },
+  "1.4.4": {
+    "en": "Private SDK 3 build with household PIN setup for the YD-01-CON."
+  },
+  "1.4.5": {
+    "en": "Check household PIN slots and verify Add, Replace and Remove on the YD-01-CON."
+  },
+  "1.4.6": {
+    "en": "Check the paired Yale lock’s reported schedule capabilities and clock without changing settings."
+  },
+  "1.4.7": {
+    "en": "Open household PIN management from Yale Digital Lock app settings."
+  },
+  "1.4.8": {
+    "en": "Name household PIN slots and find occupied and free slots in the redesigned manager."
+  },
+  "1.4.9": {
+    "en": "Flag uncertain lock status and keep PIN settings sessions independent on different phones or browser tabs."
+  },
+  "1.4.10": {
+    "en": "Run separate read-only checks for the lock’s schedule support, date and clock."
+  },
+  "1.4.11": {
+    "en": "Read the lock’s UTC clock and verify a manual clock sync on the supported Keyless Connected module."
+  },
+  "1.4.12": {
+    "en": "Offer automatic clock sync after a detected lock restart and on a regular schedule."
+  },
+  "1.4.13": {
+    "en": "Improve PIN settings contrast and keep the slot name when the first PIN confirmation is delayed."
+  },
+  "1.4.14": {
+    "en": "Check read-back for the reserved timed PIN pilot slot."
+  },
+  "1.4.15": {
+    "en": "Offer a supervised timed PIN test and verified cleanup in free slot 20."
+  },
+  "1.4.16": {
+    "en": "Verify an entered PIN and check the selected slot’s daily schedule without changing either."
+  },
+  "1.4.17": {
+    "en": "Give saved PIN checks more time and retry a missed Z-Wave read once."
+  },
+  "1.4.18": {
+    "en": "Show whether the lock verified a replacement PIN and offer a read-only check when verification is still needed."
+  },
+  "1.4.19": {
+    "en": "Show PIN write diagnostics, verified schedule and health readings, and a named keypad-slot Flow card."
+  },
+  "1.4.20": {
+    "en": "Retry a missed PIN read-back once after writing, while sending the write only once."
+  },
+  "1.4.21": {
+    "en": "Use the Homey User Code status for clearing a single keypad PIN and verify the slot afterwards."
+  },
+  "1.4.22": {
+    "en": "Automatically recheck the lock after an Add, Replace or Remove misses its first confirmation."
+  },
+  "1.4.23": {
+    "en": "Give named PINs the full confirmation window and retry inconclusive read-backs with no additional write."
+  },
+  "1.4.24": {
+    "en": "Give the timed PIN pilot paced read-only retries when setup or cleanup misses the lock's confirmation."
+  },
+  "1.4.25": {
+    "en": "Recheck timed schedule writes separately and report the lock's schedule read-back."
+  },
+  "1.4.26": {
+    "en": "Track the Keyless Connected battery level in Insights and on a dashboard widget, and alert when the lock reports low battery."
+  },
+  "1.4.27": {
+    "en": "Test a one-minute-earlier programmed cutoff on the lock and show precise UK keypad check times."
   }
 }

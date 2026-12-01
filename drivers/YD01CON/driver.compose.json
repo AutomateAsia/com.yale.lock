@@ -4,8 +4,12 @@
     "en": "YD-01-CON Smart Living"
   },
   "capabilities": [
-    "locked"
+    "locked",
+    "measure_battery"
   ],
+  "energy": {
+    "batteries": ["AA", "AA", "AA", "AA"]
+  },
   "images": {
     "large": "/drivers/YD01CON/assets/images/large.jpg",
     "small": "/drivers/YD01CON/assets/images/small.jpg"

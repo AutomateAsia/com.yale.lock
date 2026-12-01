@@ -1,15 +1,20 @@
 'use strict';
 
 const Homey = require('homey');
+const { getBatteryWidgetLocks } = require('./lib/battery-widget');
 
-class MyApp extends Homey.App {
-
-	onInit() {
-
-		this.log('Yale Digital Lock is running...');
-
-	}
-
-}
-
-module.exports = MyApp;
+module.exports = class YaleDigitalLockApp extends Homey.App {
+  onInit() {
+    for (const id of ['tamper_alarm', 'battery_alarm']) {
+      this.homey.flow.getDeviceTriggerCard(id).registerRunListener((args, state) =>
+        typeof state?.alarmtype === 'string' && args?.alarmtype === state.alarmtype);
+    }
+    this.homey.dashboards.getWidget('lock-battery').registerSettingAutocompleteListener('lock', async query => {
+      const devices = await getBatteryWidgetLocks(this.homey);
+      const needle = query.trim().toLowerCase();
+      return devices.map(({ id, device }) => ({ id, name: device.getName() }))
+        .filter(({ name }) => name.toLowerCase().includes(needle));
+    });
+    this.log('Yale Digital Lock is running.');
+  }
+};
