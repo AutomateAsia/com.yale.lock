@@ -102,7 +102,7 @@ function simulate(id, { userCode, battery, notification = false, bootReport, unr
 
 for (const { drivers, events } of outcomes) {
   for (const driver of drivers) {
-    test(driver + ' preserves the upstream alarm-to-Flow and lock state behavior', async () => {
+    test(driver + ' retains legacy alarm Flows and reports the expected lock state', async () => {
       const { device, alarm, cards } = simulate(driver);
       await device.onInit();
       assert.equal(typeof device.updateHouseholdSlot === 'function', driver === 'YD01CON');
@@ -178,6 +178,18 @@ test('routes a v1-style notification through Unlocked by user with numeric useri
     { id: 'touchpad_unlocked', tokens: {}, state: {} },
   ]);
   assert.deepEqual(device.states, [false]);
+});
+
+test('YRD256 accepts standard manual reports and uses the legacy event once when both are present', async () => {
+  const { device, alarm, cards } = simulate('YRD256', { notification: true });
+  await device.onInit();
+  const notify = report => alarm.emit('report', { name: 'NOTIFICATION_REPORT' }, report);
+  notify({ 'Notification Type (Raw)': Buffer.from([6]), Event: 2 });
+  notify({ 'Notification Type': 'Access Control', 'Event (Raw)': [1], 'V1 Alarm Type': 21, 'V1 Alarm Level': 1 });
+  notify({ 'Notification Type': 'Access Control', Event: 2, 'V1 Alarm Type': 0, 'V1 Alarm Level': 0 });
+  notify({ 'Notification Type': 'Home Security', Event: 1 });
+  assert.deepEqual(cards.map(card => card.id), ['manual_unlocked', 'manual_locked', 'manual_unlocked']);
+  assert.deepEqual(device.states, [false, true, false]);
 });
 
 test('alarm dropdowns select the configured severity', () => {
@@ -900,9 +912,11 @@ function simulateClockMaintenance(options) {
   };
   device.homey.clearTimeout = handle => timers.delete(handle);
   const pending = () => [...timers.values()].map(entry => entry.delay);
-  const runCheck = async () => {
-    assert.equal(timers.size, 1);
-    const [handle, { callback }] = timers.entries().next().value;
+  const runCheck = async delay => {
+    if (delay === undefined) assert.equal(timers.size, 1);
+    const timer = [...timers.entries()].find(([, entry]) => delay === undefined || entry.delay === delay);
+    assert.ok(timer, 'Expected scheduled check');
+    const [handle, { callback }] = timer;
     timers.delete(handle);
     await callback();
   };
@@ -980,10 +994,6 @@ test('updates an existing Yale with a read-only battery widget and defers collec
   assert.equal(gets, 0);
   assert.equal(device.getCapabilityValue('measure_battery'), null);
   device.store.set('timedPinPilot', { state: 'ready' });
-  await runCheck();
-  assert.deepEqual(pending(), [5 * 60_000]);
-  assert.equal(gets, 0);
-  device.store.delete('timedPinPilot');
   await runCheck();
   assert.equal(gets, 1);
   assert.equal(device.getCapabilityValue('measure_battery'), 87);
@@ -1071,7 +1081,7 @@ test('automatic clock sync is opt-in and checks after startup, periodically, and
   assert.deepEqual(pending(), []);
 });
 
-test('automatic clock sync handles a lost read and a delayed write read-back without sending the write twice', async () => {
+test('automatic clock sync handles missed reports and reads without writing during cleanup', async () => {
   const { device, clock, pending, runCheck } = simulateClockMaintenance();
   const stale = clockFields(new Date('2000-01-04T10:25:15Z'));
   let report;
@@ -1099,9 +1109,10 @@ test('automatic clock sync handles a lost read and a delayed write read-back wit
   assert.deepEqual(pending(), [6 * 60 * 60_000]);
   device.store.set('timedPinPilot', { state: 'ready' });
   await runCheck();
-  assert.equal(reads, 4);
+  assert.equal(reads, 5);
   assert.equal(writes, 1);
-  assert.deepEqual(pending(), [60_000]);
+  assert.equal(device.getClockMaintenance().lastCheck.status, 'paused');
+  assert.deepEqual(pending(), [6 * 60 * 60_000]);
   device.store.delete('timedPinPilot');
   device.onUninit();
 });
@@ -1258,26 +1269,32 @@ test('the timed PIN pilot rechecks slow add and remove results without repeating
     return originalRead(fields);
   };
   const settle = () => new Promise(setImmediate);
+  const finish = async operation => {
+    let done = false;
+    void operation.then(() => { done = true; }, () => { done = true; });
+    for (let i = 0; !done && i < 90; i += 1) {
+      t.mock.timers.tick(1000);
+      await settle();
+    }
+    assert.equal(done, true);
+    return operation;
+  };
   const starting = device.startTimedPinPilot('004207');
   await settle();
   assert.deepEqual(writes, ['Occupied']);
-  t.mock.timers.tick(2000);
-  await settle();
   assert.equal((await device.getTimedPinPilot()).state, 'preparing');
-  t.mock.timers.tick(4000);
-  assert.equal((await starting).state, 'ready');
+  assert.equal((await finish(starting)).state, 'ready');
   assert.equal(device.getPinDiagnostics().write.followUpRead, 'matches');
   const clearing = device.endTimedPinPilot('004207');
   await settle();
   assert.deepEqual(writes, ['Occupied', 'Available (not set)']);
-  t.mock.timers.tick(2000);
-  assert.deepEqual(await clearing, { state: 'cleared', slot: 20 });
+  assert.deepEqual(await finish(clearing), { state: 'cleared', slot: 20 });
   assert.equal((await device.getTimedPinPilot()).state, 'available');
   assert.equal(await device.getHouseholdSlotStatus(1), 'occupied');
 });
 
 test('recovery can finish a pilot after the PIN was removed and the app lost the temporary secret', async t => {
-  const { device, writes } = await simulateTimedPinPilot(t);
+  const { device, writes, runCheck, pending, notifications } = await simulateTimedPinPilot(t);
   await device.startTimedPinPilot('004207');
   const node = device.zwaveNode;
   await node.CommandClass.COMMAND_CLASS_USER_CODE.USER_CODE_SET({ 'User Identifier': 20, 'User ID Status': 'Available' });
@@ -1287,7 +1304,71 @@ test('recovery can finish a pilot after the PIN was removed and the app lost the
   const pilot = await device.getTimedPinPilot();
   assert.equal(pilot.state, 'cleanup-needed');
   assert.equal(pilot.pinRequired, false);
-  assert.deepEqual(await device.endTimedPinPilot(''), { state: 'cleared', slot: 20 });
+  assert.deepEqual(pending(), [1000]);
+  await runCheck();
+  assert.deepEqual(await device.getTimedPinPilot(), { state: 'available', slot: 20 });
+  assert.deepEqual(writes, ['Occupied', 'Available']);
+  assert.deepEqual(notifications, []);
+});
+
+test('startup alerts once for an occupied test slot and resumes with the temporary PIN entered privately', async t => {
+  const { device, writes, runCheck, notifications } = await simulateTimedPinPilot(t);
+  const pin = '004207';
+  await device.startTimedPinPilot(pin);
+  const node = device.zwaveNode;
+  device.homey.zwave.getNode = async () => node;
+  device.onUninit();
+  await device.onInit();
+  await runCheck();
+  assert.deepEqual(await device.getTimedPinPilot(), {
+    state: 'cleanup-needed', slot: 20, pinRequired: true, codeStatus: 'occupied', scheduleStatus: 'test',
+  });
+  assert.equal(notifications.length, 1);
+  assert.match(notifications[0].excerpt, /cleanup needs attention/);
+  await runCheck();
+  assert.equal(notifications.length, 1);
+  assert.deepEqual(writes, ['Occupied']);
+  assert.doesNotMatch(JSON.stringify([device.writes, device.logs, notifications]), /004207/);
+  assert.deepEqual(await device.endTimedPinPilot(pin), { state: 'cleared', slot: 20 });
+  assert.equal(await device.getHouseholdSlotStatus(1), 'occupied');
+});
+
+test('startup clears an interrupted preparation when the PIN and schedule are both empty', async t => {
+  const { device, writes, schedule, now, runCheck, notifications } = await simulateTimedPinPilot(t);
+  await device.setStoreValue('timedPinPilot', { state: 'preparing', cleanupAt: now + 120_000 });
+  schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_SET = async () => assert.fail('No schedule to erase');
+  const node = device.zwaveNode;
+  device.homey.zwave.getNode = async () => node;
+  device.onUninit();
+  await device.onInit();
+  await runCheck();
+  assert.equal(device.getStoreValue('timedPinPilot'), undefined);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(notifications, []);
+});
+
+test('startup reads the clock without correcting it while a different schedule needs attention', async t => {
+  const { device, schedule, clock, runCheck, writes, now } = await simulateTimedPinPilot(t);
+  const report = await device.startTimedPinPilot('004207');
+  const node = device.zwaveNode;
+  await node.CommandClass.COMMAND_CLASS_USER_CODE.USER_CODE_SET({ 'User Identifier': 20, 'User ID Status': 'Available' });
+  const selectors = { 'User Identifier': 20, 'Schedule Slot ID': 1 };
+  const otherSchedule = { ...await schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET(selectors), 'Start Hour': 9 };
+  schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET = async () => otherSchedule;
+  schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_SET = async () => assert.fail('Unrelated schedule was changed');
+  clock.TIME_PARAMETERS_GET = async () => clockFields(new Date(now - 120_000));
+  await device.setStoreValue('automaticClockSync', true);
+  device.homey.zwave.getNode = async () => node;
+  device.onUninit();
+  await device.onInit();
+  await runCheck(1000);
+  await runCheck(10_000);
+  assert.equal(device.getClockMaintenance().lastCheck.status, 'paused');
+  assert.equal(device.getVerifiedHealth().clock.driftSeconds, -120);
+  assert.deepEqual(await device.getTimedPinPilot(), {
+    slot: 20, state: 'cleanup-needed', pinRequired: false, codeStatus: 'free', scheduleStatus: 'different',
+  });
+  assert.equal(device.getStoreValue('timedPinPilot').startAt, report.startAt);
   assert.deepEqual(writes, ['Occupied', 'Available']);
 });
 

@@ -8,7 +8,7 @@
   "description": {
     "en": "Adds support for Yale Digital Locks"
   },
-  "version": "1.4.27",
+  "version": "1.4.28",
   "compatibility": ">=13.2.0",
   "author": {
     "name": "Mike Lim",
@@ -72,6 +72,9 @@
         "id": "battery_alarm",
         "title": {
           "en": "The battery alarm is set off"
+        },
+        "titleFormatted": {
+          "en": "The battery alarm reports [[alarmtype]]"
         },
         "args": [
           {
@@ -199,6 +202,9 @@
         "id": "tamper_alarm",
         "title": {
           "en": "The tamper alarm is set off"
+        },
+        "titleFormatted": {
+          "en": "The tamper alarm reports [[alarmtype]]"
         },
         "args": [
           {

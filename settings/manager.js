@@ -271,9 +271,14 @@ async function onHomeyReady(Homey) {
       }
       pilotPlan.hidden = false;
     } else {
-      pilotStatus.textContent = cleanupWithoutPin
-        ? 'The lock reports that slot 20 is free. End the test to verify and finish schedule cleanup.'
-        : 'The test needs cleanup. Enter the temporary test PIN and end the test before using slot 20 again.';
+      const code = { free: 'Slot 20 PIN is clear.', occupied: 'Slot 20 still has a PIN.' }[result.codeStatus]
+        ?? 'Homey could not verify the PIN status.';
+      const schedule = { empty: 'The test schedule is clear.', test: 'The test schedule is still on the lock.',
+        different: 'The lock reports a different schedule. Homey leaves it in place.' }[result.scheduleStatus]
+        ?? 'Homey could not verify the schedule.';
+      const instruction = result.pinRequired ? 'Re-enter the temporary test PIN and end the test.'
+        : result.codeStatus === 'free' ? 'End the test to finish verification.' : 'Check the test slot again when the lock is reachable.';
+      pilotStatus.textContent = [code, schedule, instruction].join(' ');
     }
   }
 
@@ -290,7 +295,8 @@ async function onHomeyReady(Homey) {
       unverified: 'Homey could not verify the clock change',
     };
     clockMaintenanceStatus.textContent = !maintenance.enabled ? 'Automatic sync is off.'
-      : !maintenance.available ? 'Automatic sync is on. The lock clock is currently unavailable.'
+      : maintenance.pausedForPilot ? 'Clock corrections are paused until slot 20 cleanup is verified.'
+        : !maintenance.available ? 'Automatic sync is on. The lock clock is currently unavailable.'
         : check ? `${statuses[check.status]} · ${new Date(check.checkedAt).toLocaleString()}`
           : 'Automatic sync is on. Waiting for the first check.';
   }

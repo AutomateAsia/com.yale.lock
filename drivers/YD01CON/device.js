@@ -15,7 +15,9 @@ const CLOCK_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
 const CLOCK_CHECK_AFTER_POWER_MS = 10_000;
 const CLOCK_RETRY_DELAY_MS = 60_000;
 const CLOCK_VERIFY_DELAY_MS = 15_000;
+const PILOT_STARTUP_CHECK_MS = 1_000;
 const PILOT_CLEANUP_RETRY_MS = 60_000;
+const PILOT_BEFORE_CHECK_MS = 25_000;
 const AUTO_SYNC_TOLERANCE_MS = 60_000;
 const TIMED_PIN_PILOT = 'timedPinPilot';
 const LOCK_HEALTH = 'verifiedLockHealth';
@@ -49,6 +51,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
   #lastClockCheck;
   #pilotPin;
   #pilotTimer;
+  #pilotRecoveryEnabled = false;
   #lastPinWrite;
   #pendingPinUpdate;
   #lastPilotAttempt;
@@ -60,11 +63,14 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
 
   async onInit() {
     await super.onInit();
+    this.#pilotRecoveryEnabled = true;
+    if (this.getStoreValue(TIMED_PIN_PILOT)) this.#queuePilotCleanup(PILOT_STARTUP_CHECK_MS);
     this.#queueClockCheck(CLOCK_CHECK_AFTER_POWER_MS);
     if (this.zwaveNode) await this.#initBatteryHealth();
   }
 
   onUninit() {
+    this.#pilotRecoveryEnabled = false;
     this.#stopClockChecks();
     if (this.#batteryTimer) this.homey.clearTimeout(this.#batteryTimer.handle);
     this.#batteryTimer = undefined;
@@ -272,7 +278,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     this.#lastPinWrite = attempt;
     try {
       const status = await updateSlot(node?.CommandClass.COMMAND_CLASS_USER_CODE, action, slot, pin, timeoutMs,
-        { observe: fields => Object.assign(attempt, fields) });
+        { observe: fields => Object.assign(attempt, fields), shouldWrite: () => this.zwaveNode === node });
       attempt.result = 'verified';
       return status;
     } catch (error) {
@@ -347,7 +353,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     if (this.#batteryTimer) this.homey.clearTimeout(this.#batteryTimer.handle);
     this.#batteryTimer = { due, handle: this.homey.setTimeout(async () => {
       this.#batteryTimer = undefined;
-      if (this.#nodeOperationInProgress || this.getStoreValue(TIMED_PIN_PILOT)) {
+      if (this.#nodeOperationInProgress || this.#hasActivePilot()) {
         this.#queueBatteryCheck(BATTERY_BUSY_RETRY_MS);
         return;
       }
@@ -416,13 +422,19 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
 
   async getTimedPinPilot() {
     const pilot = this.getStoreValue(TIMED_PIN_PILOT);
-    if (pilot && this.#pilotPin && Date.now() < pilot.cleanupAt) return { ...pilot, slot: PILOT_SLOT };
+    if (this.#hasActivePilot(pilot)) return { ...pilot, slot: PILOT_SLOT };
     return this.#useNode(async node => {
       if (pilot) {
-        const status = await getSlotStatus(node?.CommandClass.COMMAND_CLASS_USER_CODE, PILOT_SLOT);
+        let codeStatus = 'unknown';
+        try {
+          codeStatus = await getSlotStatus(node?.CommandClass.COMMAND_CLASS_USER_CODE, PILOT_SLOT);
+        } catch {
+          // The saved test still needs recovery even if the radio is unavailable.
+        }
         const schedule = await readPilotSchedule(node);
-        const canErase = schedule.state === 'empty' || matchesSchedule(schedule, pilot);
-        return { ...pilot, slot: PILOT_SLOT, state: 'cleanup-needed', pinRequired: status !== 'free' || !canErase };
+        const scheduleStatus = schedule.state === 'empty' ? 'empty' : matchesSchedule(schedule, pilot) ? 'test'
+          : schedule.state === 'configured' ? 'different' : 'unknown';
+        return { slot: PILOT_SLOT, state: 'cleanup-needed', pinRequired: codeStatus === 'occupied', codeStatus, scheduleStatus };
       }
       await this.#checkPilotSlot(node);
       return { state: 'available', slot: PILOT_SLOT };
@@ -441,9 +453,10 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
       const pilot = { state: 'preparing', ...createPilotWindow(Date.now()) };
       if (this.zwaveNode !== node) throw new PinError('Homey lost the paired node. Start again when it is available.');
       await this.setStoreValue(TIMED_PIN_PILOT, pilot);
-      this.#pilotPin = Buffer.from(pin, 'ascii');
       let mayHaveAdded = false;
       try {
+        if (this.zwaveNode !== node) throw new PinError('Homey lost the paired node before sending the PIN.');
+        this.#pilotPin = Buffer.from(pin, 'ascii');
         attempt.phase = 'programming-pin';
         try {
           await this.#writePin(node, 'add', PILOT_SLOT, pin);
@@ -459,24 +472,33 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
         if (this.zwaveNode !== node || !await writePilotSchedule(node, dayField, pilot, observe)) {
           throw new PinError('The lock did not return the requested access window.');
         }
+        if (this.zwaveNode !== node) throw new PinError('Homey lost the paired node during setup.');
+        if (Date.now() >= pilot.startAt - PILOT_BEFORE_CHECK_MS) {
+          throw new PinError('Setup took too long for the first keypad check.');
+        }
         const ready = { ...pilot, state: 'ready' };
         await this.setStoreValue(TIMED_PIN_PILOT, ready);
         attempt.phase = 'ready';
-        this.#pilotTimer = this.homey.setTimeout(() => this.#expirePilot(), Math.max(1, pilot.cleanupAt - Date.now()));
+        this.#queuePilotCleanup(Math.max(1, pilot.cleanupAt - Date.now()));
         return { ...ready, slot: PILOT_SLOT };
       } catch {
+        if (this.zwaveNode !== node) {
+          throw new PinError('Homey lost the paired node during test setup. Check slot 20 to resume cleanup.');
+        }
         const phase = attempt.phase;
         const couldNotVerify = phase === 'programming-schedule'
           ? 'Homey could not verify the test access window.'
           : 'Homey could not verify the temporary PIN.';
-        if (!mayHaveAdded || this.zwaveNode === node && await this.#clearPilot(node, pilot, pin)) {
-          await this.unsetStoreValue(TIMED_PIN_PILOT);
-          this.#forgetPilotPin();
+        if (!mayHaveAdded || await this.#finishPilotCleanup(node, pilot, pin)) {
+          if (!mayHaveAdded) {
+            await this.unsetStoreValue(TIMED_PIN_PILOT);
+            this.#forgetPilotPin();
+          }
           attempt.cleanup = mayHaveAdded ? 'cleared' : 'write-not-needed';
           throw new PinError(mayHaveAdded ? `${couldNotVerify} Slot 20 was cleared.` : 'Homey could not add a test PIN to free slot 20.');
         }
-        await this.setStoreValue(TIMED_PIN_PILOT, { ...pilot, state: 'cleanup-needed' });
-        this.#forgetPilotPin();
+        this.#queuePilotCleanup(PILOT_CLEANUP_RETRY_MS);
+        await this.#recordPilotCleanupNeeded(pilot);
         attempt.cleanup = 'unverified';
         throw new PinError(`${couldNotVerify} Slot 20 cleanup is unverified. Check the test slot before proceeding.`);
       }
@@ -488,11 +510,10 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     return this.#useNode(async node => {
       const pilot = this.getStoreValue(TIMED_PIN_PILOT);
       if (!pilot) throw new PinError('There is no timed PIN test to end.');
-      if (!await this.#clearPilot(node, pilot, pin)) {
+      if (!await this.#finishPilotCleanup(node, pilot, pin)) {
+        await this.#recordPilotCleanupNeeded(pilot);
         throw new PinError('Homey could not clear and verify slot 20. Re-enter the test PIN or clear slot 20 at the keypad.');
       }
-      await this.unsetStoreValue(TIMED_PIN_PILOT);
-      this.#forgetPilotPin();
       return { state: 'cleared', slot: PILOT_SLOT };
     }, 'timed PIN test');
   }
@@ -510,7 +531,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
 
   async #clearPilot(node, pilot, pin) {
     try {
-      if (!canSyncClock(node) || this.zwaveNode !== node) return false;
+      if (!node || this.zwaveNode !== node) return false;
       const userCode = node.CommandClass.COMMAND_CLASS_USER_CODE;
       const status = await getSlotStatus(userCode, PILOT_SLOT);
       if (status === 'occupied') {
@@ -522,15 +543,16 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
         }
         if (this.zwaveNode !== node) return false;
         try {
-          await updateSlot(userCode, 'remove', PILOT_SLOT);
+          await updateSlot(userCode, 'remove', PILOT_SLOT, undefined, undefined, { shouldWrite: () => this.zwaveNode === node });
         } catch {
           if (!await this.#recheckPilotSlot(node)) return false;
         }
       } else if (status !== 'free') return false;
       const schedule = await readPilotSchedule(node, undefined, true);
+      if (this.zwaveNode !== node) return false;
       if (schedule.state === 'empty') return true;
-      return this.zwaveNode === node && matchesSchedule(schedule, pilot)
-        && await writePilotSchedule(node, schedule.dayField, null);
+      if (!matchesSchedule(schedule, pilot) || !await writePilotSchedule(node, schedule.dayField, null)) return false;
+      return this.zwaveNode === node && await getSlotStatus(userCode, PILOT_SLOT) === 'free';
     } catch {
       return false;
     }
@@ -556,17 +578,60 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     return false;
   }
 
-  async #expirePilot(retry = false) {
-    this.#pilotTimer = undefined;
+  #hasActivePilot(pilot = this.getStoreValue(TIMED_PIN_PILOT)) {
+    return Boolean(this.#pilotPin && pilot && ['preparing', 'ready'].includes(pilot.state) && Date.now() < pilot.cleanupAt);
+  }
+
+  async #finishPilotCleanup(node, pilot, pin) {
+    if (!await this.#clearPilot(node, pilot, pin) || this.zwaveNode !== node) return false;
+    await this.unsetStoreValue(TIMED_PIN_PILOT);
+    this.#forgetPilotPin();
+    this.#queueClockCheck(CLOCK_CHECK_AFTER_POWER_MS);
+    return true;
+  }
+
+  async #recordPilotCleanupNeeded(pilot) {
+    const pending = { ...pilot, state: 'cleanup-needed' };
+    if (pilot.state !== pending.state) await this.setStoreValue(TIMED_PIN_PILOT, pending);
+    if (pending.cleanupAlerted) return;
     try {
-      if (this.#pilotPin) await this.endTimedPinPilot(this.#pilotPin.toString('ascii'));
+      await this.homey.notifications.createNotification({
+        excerpt: 'Yale timed PIN cleanup needs attention. Check test slot 20 in Yale Digital Lock app settings.',
+      });
+      await this.setStoreValue(TIMED_PIN_PILOT, { ...pending, cleanupAlerted: true });
     } catch {
-      if (!retry && this.#pilotPin) {
-        this.#pilotTimer = this.homey.setTimeout(() => this.#expirePilot(true), PILOT_CLEANUP_RETRY_MS);
-        return;
-      }
-      this.#forgetPilotPin();
+      this.error('Could not record the timed PIN cleanup notification.');
     }
+  }
+
+  #queuePilotCleanup(delay, retry = false) {
+    if (!this.#pilotRecoveryEnabled) return;
+    if (this.#pilotTimer) this.homey.clearTimeout(this.#pilotTimer);
+    this.#pilotTimer = this.homey.setTimeout(() => {
+      this.#pilotTimer = undefined;
+      return this.#expirePilot(retry);
+    }, delay);
+  }
+
+  async #expirePilot(retry) {
+    if (!this.#pilotRecoveryEnabled) return;
+    if (this.#nodeOperationInProgress) {
+      this.#queuePilotCleanup(PILOT_CLEANUP_RETRY_MS, retry);
+      return;
+    }
+    try {
+      const cleared = await this.#useNode(async node => {
+        const pilot = this.getStoreValue(TIMED_PIN_PILOT);
+        if (!pilot || await this.#finishPilotCleanup(node, pilot, this.#pilotPin?.toString('ascii'))) return true;
+        await this.#recordPilotCleanupNeeded(pilot);
+        return false;
+      }, 'timed PIN cleanup');
+      if (cleared) return;
+    } catch {
+      this.error('Could not finish timed PIN cleanup.');
+    }
+    if (retry) this.#forgetPilotPin();
+    else this.#queuePilotCleanup(PILOT_CLEANUP_RETRY_MS, true);
   }
 
   #forgetPilotPin() {
@@ -589,6 +654,7 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
       available: canSyncClock(this.zwaveNode),
       enabled: this.getStoreValue(AUTO_SYNC_KEY) === true,
       lastCheck: this.#lastClockCheck,
+      pausedForPilot: Boolean(this.getStoreValue(TIMED_PIN_PILOT)),
     };
   }
 
@@ -627,29 +693,30 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
 
   async #runClockCheck() {
     if (!this.#clockChecksEnabled()) return;
-    if (this.#nodeOperationInProgress || this.getStoreValue(TIMED_PIN_PILOT)) {
+    if (this.#nodeOperationInProgress || this.#hasActivePilot()) {
       this.#queueClockCheck(CLOCK_RETRY_DELAY_MS);
       return;
     }
 
     const retry = this.#clockRetry;
     const node = this.zwaveNode;
-    const shouldWrite = () => this.zwaveNode === node && this.#clockChecksEnabled();
+    const stillEnabled = () => this.zwaveNode === node && this.#clockChecksEnabled();
+    const paused = Boolean(this.getStoreValue(TIMED_PIN_PILOT));
     let status;
     try {
       const result = await this.#useNode(async pairedNode => {
-        const reading = await (retry === 'verify' ? verifyClock(pairedNode)
-          : syncClock(pairedNode, undefined, { toleranceMs: AUTO_SYNC_TOLERANCE_MS, shouldWrite }));
-        if (reading.lockClock?.state === 'reported' && shouldWrite()) {
+        const reading = await (paused || retry === 'verify' ? verifyClock(pairedNode)
+          : syncClock(pairedNode, undefined, { toleranceMs: AUTO_SYNC_TOLERANCE_MS, shouldWrite: stillEnabled }));
+        if (reading.lockClock?.state === 'reported' && stillEnabled()) {
           await this.#recordHealth({ clock: clockHealth(reading.lockClock) });
         }
         return reading;
       }, 'clock');
-      status = result.status ?? 'unreadable';
+      status = paused ? 'paused' : result.status ?? 'unreadable';
     } catch {
       status = 'unreadable';
     }
-    if (!shouldWrite()) return;
+    if (!stillEnabled()) return;
 
     this.#lastClockCheck = { status, checkedAt: new Date().toISOString() };
     this.#clockRetry = status === 'unreadable' && !retry ? 'read'

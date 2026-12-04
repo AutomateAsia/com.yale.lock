@@ -91,9 +91,9 @@
         {"locked":true,"cards":[]},
         {"locked":null,"cards":[{"id":"tamper_alarm","tokens":{},"state":{"alarmtype":"1"}}]},
         {"locked":null,"cards":[{"id":"tamper_alarm","tokens":{},"state":{"alarmtype":"2"}}]},
-        {"locked":false,"cards":[{"id":"battery_alarm","tokens":{},"state":{"alarmtype":"1"}}]},
-        {"locked":false,"cards":[{"id":"battery_alarm","tokens":{},"state":{"alarmtype":"2"}}]},
-        {"locked":false,"cards":[{"id":"battery_alarm","tokens":{},"state":{"alarmtype":"3"}}]},
+        {"locked":null,"cards":[{"id":"battery_alarm","tokens":{},"state":{"alarmtype":"1"}}]},
+        {"locked":null,"cards":[{"id":"battery_alarm","tokens":{},"state":{"alarmtype":"2"}}]},
+        {"locked":null,"cards":[{"id":"battery_alarm","tokens":{},"state":{"alarmtype":"3"}}]},
         {"locked":null,"cards":[]}
       ]
     },
@@ -137,8 +137,8 @@
         {"locked":false,"cards":[{"id":"manual_unlocked","tokens":{},"state":{}}]},
         {"locked":true,"cards":[{"id":"homey_locked","tokens":{},"state":{}}]},
         {"locked":false,"cards":[{"id":"homey_unlocked","tokens":{},"state":{}}]},
-        {"locked":false,"cards":[{"id":"auto_locked","tokens":{},"state":{}}]},
-        {"locked":false,"cards":[{"id":"auto_locked","tokens":{},"state":{}}]},
+        {"locked":true,"cards":[{"id":"auto_locked","tokens":{},"state":{}}]},
+        {"locked":true,"cards":[{"id":"auto_locked","tokens":{},"state":{}}]},
         {"locked":null,"cards":[{"id":"tamper_alarm","tokens":{},"state":{"alarmtype":"1"}}]},
         {"locked":null,"cards":[{"id":"tamper_alarm","tokens":{},"state":{"alarmtype":"2"}}]},
         {"locked":null,"cards":[{"id":"battery_alarm","tokens":{},"state":{"alarmtype":"1"}}]},

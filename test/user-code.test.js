@@ -186,8 +186,8 @@ test('an unverified removal never succeeds and does not issue a second write', a
 test('redacts transport failures and leaves a failed preflight read without a write', async () => {
   const fail = async () => { throw new Error('Radio frame ' + PIN); };
   const unreadable = lock(fail, () => assert.fail('Unsafe write'));
-  await assert.rejects(getSlotStatus(unreadable, 7), { message: UNREADABLE_SLOT, status: 'unknown' });
-  await assert.rejects(updateSlot(unreadable, 'replace', 7, PIN), { message: UNREADABLE_SLOT, status: 'unknown' });
+  await assert.rejects(getSlotStatus(unreadable, 7, 10), { message: UNREADABLE_SLOT, status: 'unknown' });
+  await assert.rejects(updateSlot(unreadable, 'replace', 7, PIN, 10), { message: UNREADABLE_SLOT, status: 'unknown' });
   assert.equal(unreadable.listenerCount('report'), 0);
 
   const unwritable = lock(async () => report(7, 0), fail);
@@ -223,4 +223,19 @@ test('a late GET result cannot change the observation after a verification timeo
   await new Promise(setImmediate);
   assert.deepEqual(observations, []);
   assert.equal(userCode.listenerCount('report'), 0);
+});
+
+test('accepts the exact report after a rejected request while the read window is still open', async () => {
+  const userCode = lock(async () => { throw new Error('Radio response was delayed'); });
+  const check = verifyOccupiedPin(userCode, 7, PIN, 100);
+  await new Promise(setImmediate);
+  userCode.emit('report', { name: 'USER_CODE_REPORT' }, report(8, 1, PIN));
+  userCode.emit('report', { name: 'USER_CODE_REPORT' }, report(7, 1, PIN));
+  assert.equal(await check, 'occupied');
+  assert.equal(userCode.listenerCount('report'), 0);
+});
+
+test('does not write a PIN when the paired node is replaced during preflight', async () => {
+  const userCode = lock(async () => report(7, 0), () => assert.fail('Write after losing the node'));
+  await assert.rejects(updateSlot(userCode, 'add', 7, PIN, 100, { shouldWrite: () => false }), /lost the paired node/);
 });
