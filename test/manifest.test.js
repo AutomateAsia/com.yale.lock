@@ -26,11 +26,18 @@ function checkContracts(manifest) {
   const drivers = byId(manifest.drivers);
   assert.equal(manifest.drivers.length, upstream.drivers.length);
   const originalDrivers = byId(upstream.drivers);
+  const [setting] = drivers.YD01CON.settings;
+  assert.equal(setting.id, 'keypad_volume');
+  assert.equal(setting.type, 'dropdown');
+  assert.equal(setting.value, 'unknown');
+  assert.equal(setting.zwave, undefined); // Only the device handler may send verified writes.
+  assert.deepEqual(setting.values.map(option => option.id), ['unknown', 'silent', 'quiet', 'loud']);
   assert.deepEqual(drivers, {
     ...originalDrivers,
     YD01CON: {
       ...originalDrivers.YD01CON,
       capabilities: [...originalDrivers.YD01CON.capabilities, 'measure_battery'],
+      settings: [setting],
       energy: { batteries: ['AA', 'AA', 'AA', 'AA'] },
     },
   });
@@ -49,7 +56,15 @@ function checkContracts(manifest) {
     assert.match(titleFormatted.en, /\[\[alarmtype\]\]/);
     existing[id] = contract;
   }
-  assert.deepEqual({ ...manifest.flow, triggers: existing }, expected);
+  const { actions, ...rest } = manifest.flow;
+  assert.deepEqual({ ...rest, triggers: existing }, expected);
+  const target = { name: 'device', type: 'device', filter: 'driver_id=YD01CON' };
+  const { set_keypad_volume: set, check_keypad_volume: check } = byId(actions);
+  assert.equal(actions.length, 2);
+  assert.equal(set.tokens, undefined); // Preserve standard Flow availability.
+  assert.deepEqual(set.args, [target, { name: 'volume', type: 'dropdown', values: setting.values.slice(1) }]);
+  assert.deepEqual(check.args, [target]);
+  assert.deepEqual(check.tokens.map(({ name, type }) => [name, type]), [['volume', 'string'], ['silent', 'boolean']]);
   assert.deepEqual(named.args, [{ name: 'device', type: 'device', filter: 'driver_id=YD01CON' }]);
   assert.deepEqual(named.tokens.map(({ name, type }) => [name, type]), [['username', 'string'], ['userid', 'number']]);
 }

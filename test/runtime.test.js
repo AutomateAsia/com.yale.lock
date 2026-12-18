@@ -197,7 +197,10 @@ test('alarm dropdowns select the configured severity', () => {
   const app = new App();
   app.log = () => {};
   app.homey = {
-    flow: { getDeviceTriggerCard: id => ({ registerRunListener: callback => listeners.set(id, callback) }) },
+    flow: {
+      getDeviceTriggerCard: id => ({ registerRunListener: callback => listeners.set(id, callback) }),
+      getActionCard: () => ({ registerRunListener() {} }),
+    },
     dashboards: { getWidget: () => ({ registerSettingAutocompleteListener() {} }) },
   };
   app.onInit();
@@ -971,7 +974,10 @@ test('updates an existing Yale with a read-only battery widget and defers collec
   app.log = () => {};
   app.homey = {
     ...widgetHomey,
-    flow: { getDeviceTriggerCard: () => ({ registerRunListener() {} }) },
+    flow: {
+      getDeviceTriggerCard: () => ({ registerRunListener() {} }),
+      getActionCard: () => ({ registerRunListener() {} }),
+    },
     dashboards: { getWidget(id) {
       assert.equal(id, 'lock-battery');
       return { registerSettingAutocompleteListener(setting, search) {
@@ -1396,4 +1402,111 @@ test('an update can clean up an older pilot recorded with the full window', asyn
   assert.deepEqual(await device.endTimedPinPilot(''), { state: 'cleared', slot: 20 });
   assert.deepEqual(writes, []);
   assert.equal((await schedule.SCHEDULE_ENTRY_LOCK_DAILY_REPEATING_GET(selectors))['Week Day Bitmask'], 0);
+});
+
+function volumeFixture() {
+  const { device, sent } = simulate('YD01CON');
+  const config = new EventEmitter();
+  const levels = [];
+  const settings = { keypad_volume: 'silent' };
+  const listeners = new Map();
+  let level = 3;
+  const getNode = device.homey.zwave.getNode;
+  device.homey.zwave.getNode = async target => {
+    const node = await getNode(target);
+    node.CommandClass.COMMAND_CLASS_CONFIGURATION = config;
+    return { ...node, manufacturerId: 297, productTypeId: 7, productId: 1 };
+  };
+  device.getSetting = key => settings[key];
+  device.setSettings = async patch => Object.assign(settings, patch);
+  config.CONFIGURATION_GET = async () => ({ 'Parameter Number': 1, 'Configuration Value': Buffer.from([level]) });
+  config.CONFIGURATION_SET = async args => { level = args['Configuration Value'][0]; levels.push(level); };
+  const app = new App();
+  app.log = () => {};
+  app.homey = {
+    flow: {
+      getDeviceTriggerCard: () => ({ registerRunListener() {} }),
+      getActionCard: id => ({ registerRunListener: listener => listeners.set(id, listener) }),
+    },
+    dashboards: { getWidget: () => ({ registerSettingAutocompleteListener() {} }) },
+  };
+  app.onInit();
+  return { device, config, levels, settings, sent, listeners };
+}
+
+test('startup only reads volume, Advanced settings only act on deliberate changes', async () => {
+  const { device, levels, sent, settings } = volumeFixture();
+  await device.onInit();
+  assert.equal(settings.keypad_volume, 'loud');
+  await device.onSettings({ changedKeys: ['other'], newSettings: { keypad_volume: 'silent' } });
+  assert.deepEqual(levels, []);
+  const change = keypad_volume => device.onSettings({ changedKeys: ['keypad_volume'], newSettings: { keypad_volume } });
+  await assert.rejects(change('unknown'), /Choose/);
+  assert.match(await change('quiet'), /confirmed.*quiet/);
+  assert.deepEqual(levels, [2]);
+  assert.equal(settings.keypad_volume, 'loud'); // Homey itself commits the setting after onSettings.
+  assert.deepEqual(sent, []);
+  assert.deepEqual(device.writes, []);
+  device.onUninit();
+});
+
+test('volume actions update Advanced settings and return live Advanced Flow tags', async () => {
+  const { device, levels, settings, sent, listeners } = volumeFixture();
+  await device.onInit();
+  const set = listeners.get('set_keypad_volume');
+  const check = listeners.get('check_keypad_volume');
+  await assert.rejects(set({ device }), /Choose/);
+  assert.deepEqual(await check({ device }), { volume: 'Loud', silent: false });
+  assert.equal(await set({ device, volume: 'silent' }), true);
+  assert.equal(settings.keypad_volume, 'silent');
+  assert.deepEqual(await check({ device }), { volume: 'Silent', silent: true });
+  assert.deepEqual(levels, [1]);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(device.writes, []);
+  device.onUninit();
+});
+
+test('volume operations share the paired node guard and reject unverified writes', async () => {
+  const { device, config, settings, levels } = volumeFixture();
+  await device.onInit();
+  const read = device.checkKeypadVolume();
+  await assert.rejects(device.setKeypadVolume('silent'), /operation is in progress/);
+  await assert.rejects(device.getHouseholdSlotStatus(1), /operation is in progress/);
+  await read;
+  config.CONFIGURATION_SET = async () => {};
+  await assert.rejects(device.setKeypadVolume('silent'), /did not confirm/);
+  assert.equal(settings.keypad_volume, 'loud');
+  assert.deepEqual(levels, []);
+  device.onUninit();
+  await assert.rejects(device.checkKeypadVolume(), /unavailable/);
+});
+
+test('a late settings confirmation updates Homey after the UI deadline without repeating SET', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { device, config, levels, settings } = volumeFixture();
+  await device.onInit();
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const get = config.CONFIGURATION_GET;
+  let reads = 0;
+  config.CONFIGURATION_GET = async () => {
+    reads++;
+    return reads === 1 ? get() : undefined;
+  };
+  const change = device.onSettings({ changedKeys: ['keypad_volume'], newSettings: { keypad_volume: 'silent' } });
+  const pending = assert.rejects(change, /Still checking/);
+  await flush();
+  t.mock.timers.tick(6000);
+  await flush();
+  t.mock.timers.tick(500);
+  await flush();
+  t.mock.timers.tick(1500);
+  await pending;
+  assert.equal(settings.keypad_volume, 'loud');
+  await assert.rejects(device.setKeypadVolume('silent'), /operation is in progress/);
+  config.emit('report', { name: 'CONFIGURATION_REPORT' }, await get());
+  await flush();
+  assert.equal(settings.keypad_volume, 'silent');
+  assert.equal(config.listenerCount('report'), 0);
+  assert.deepEqual(levels, [1]);
+  device.onUninit();
 });

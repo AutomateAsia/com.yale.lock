@@ -1,8 +1,8 @@
 # Yale Digital Lock household PINs
 
-Development build 1.4.28 for Homey Pro on firmware 13.2.0 or later. The PIN manager and battery tracking are for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. The app ID is `com.yale.lock` and the driver ID is `YD01CON`.
+Development build 1.4.29 for Homey Pro on firmware 13.2.0 or later. The PIN manager and battery tracking are for the Yale Keyless Connected YD-01-CON with a Yale Z-Wave Module 2. The app ID is `com.yale.lock` and the driver ID is `YD01CON`.
 
-**Validation status.** Earlier private same-ID updates retained the paired YD-01-CON and its saved Flows. Version 1.4.28 adds automated coverage for timed PIN recovery and standard manual lock reports. Verify this build on a paired Homey Pro before wider rollout. Confirm real PIN writes at the keypad with the door open.
+**Validation status.** Earlier private same-ID updates retained the paired YD-01-CON and its saved Flows. Version 1.4.29 adds keypad volume control with read-back on the supported module. Verify this build on a paired Homey Pro before wider rollout. Confirm real PIN writes at the keypad with the door open.
 
 ## What the fork preserves
 
@@ -17,6 +17,15 @@ Saved names appear when **Household access** opens. Use **Check all slots** to r
 If the keypad rejects a PIN, select its occupied slot and tap **Verify saved PIN**. Enter the digits privately in Homey. The app compares the lock’s live report and displays the outcome. **Check schedule** reads the same slot’s daily entry. Neither check writes to the lock. Keypad acceptance still requires an open-door physical check.
 
 The view uses authenticated Homey app routes and independent short-lived approvals activated through Homey’s app-settings write permission. Each PIN update or rename consumes its own approval. App settings store a temporary approval marker unrelated to any PIN. Use Homey as an Owner or Manager. [Homey app API authentication](https://apps.developer.homey.app/advanced/web-api) · [Homey user roles](https://support.homey.app/hc/en-us/articles/360012615814-Add-and-manage-user-accounts-on-Homey)
+
+## Keypad volume
+
+Open the lock tile and go to **Settings → Advanced settings → Keypad volume**. Choose **Silent**, **Quiet** or **Loud** and save. Silent mutes ordinary keypad taps. Programming tones can still sound. Wake the keypad to check the result by ear. To restore the previous level, select it here before rolling back the app. The volume lives on the lock.
+
+- **Set keypad volume** is a Then card for standard and Advanced Flows. Select a level. It reads the lock first, skips redundant writes and requires the lock to report the requested level before succeeding.
+- **Check keypad volume** is an Advanced Flow Then card. It reads the lock, refreshes the device setting and returns **Keypad volume** (Silent, Quiet or Loud) and **Keypad is silent** (yes/no). Use it after a manual keypad change or when a write is uncertain. [Homey action tags](https://apps.developer.homey.app/the-basics/flow/tokens)
+- The dropdown shows the last confirmed level. **Not verified** is the initial placeholder. The app reads the volume at startup on supported devices when no timed test is pending. It never applies a default volume during installation. If Homey says it is still checking, the app keeps listening for confirmation and updates the setting on a late match. Reopen Advanced settings and check the volume before repeating a change.
+- Applies only to the securely paired module with identifiers `0x0129 / 0x0007 / 0x0001`. Configuration parameter 1 is one byte. Values 1, 2 and 3 mean Silent, Quiet and Loud respectively. Other Yale models can use the opposite order. [YD-01-CON Z-Wave parameters](https://manual.zwave.eu/backend/make.php?cert=ZC10-17115874&lang=en&sku=YD-01-CON) · [Yale volume instructions, page 18](https://yalehome.co.uk/media/wysiwyg/Keyless_Connected_V0.7.pdf#page=18)
 
 ## Build and validate on your computer
 
@@ -33,7 +42,7 @@ npm test
 node scripts/package-fingerprint.js
 ```
 
-Homey CLI 4.6.3 passed build and publish validation. The validator warns about the two upstream alarm cards’ missing `titleFormatted` metadata. Run the tests with the built manifest present. GitHub CI runs the same checks and records the staged package fingerprint. [Homey CLI reference](https://apps.developer.homey.app/the-basics/getting-started/homey-cli)
+Homey CLI 4.6.3 passed build and publish validation. Run the tests with the built manifest present. GitHub CI runs the same checks and records the staged package fingerprint. [Homey CLI reference](https://apps.developer.homey.app/the-basics/getting-started/homey-cli)
 
 ## Before updating an existing Yale device
 
@@ -69,7 +78,7 @@ homey app install
 homey api raw --path /api/manager/apps/app/com.yale.lock
 ```
 
-Confirm the CLI success message, app version **1.4.28**, and enabled/running state. Check the same Yale tile, device UUID, `YD01CON` driver, node ID and paired security. Open the existing Flows and verify the same device, card and token bindings. With the door open, exercise normal lock/unlock, using both Homey and a known working keypad PIN, and confirm the tile updates and the relevant existing Flows still work. Use a harmless test Flow to observe `userid` if the existing Flows have other effects. Stop before entering any new PIN if a card, the tile or secure communication is missing. [Homey CLI install options](https://apps.developer.homey.app/the-basics/getting-started/homey-cli#install-a-homey-app) · [Homey Z-Wave security](https://support.homey.app/hc/en-us/articles/22063257283100-Z-Wave-security-in-Homey)
+Confirm the CLI success message, app version **1.4.29**, and enabled/running state. Check the same Yale tile, device UUID, `YD01CON` driver, node ID and paired security. Open the existing Flows and verify the same device, card and token bindings. With the door open, exercise normal lock/unlock, using both Homey and a known working keypad PIN, and confirm the tile updates and the relevant existing Flows still work. Use a harmless test Flow to observe `userid` if the existing Flows have other effects. Stop before entering any new PIN if a card, the tile or secure communication is missing. [Homey CLI install options](https://apps.developer.homey.app/the-basics/getting-started/homey-cli#install-a-homey-app) · [Homey Z-Wave security](https://support.homey.app/hc/en-us/articles/22063257283100-Z-Wave-security-in-Homey)
 
 If no Yale device exists and the lock is still on SmartThings, use a working master PIN and the Yale module guide. With the door open, start exclusion on SmartThings, or use **Remove Any Node** in Homey Developer Tools if the old hub is unavailable, then enter `master PIN # → 4 # → 3 #` at the lock. Once the lock is unpaired, or if it was already unpaired, start Homey’s Yale Digital Lock **YD-01-CON Smart Living** inclusion, then enter `master PIN # → 4 # → 1 #`. If Homey asks for an S2 PIN, enter the digits from the module’s DSK label locally. Check secure inclusion and the Yale driver before trying the PIN form. If you already recovered the master PIN, use it. If it is still lost, check the reset instructions for your lock revision before moving it. A lock factory reset erases household PINs, cards, tags and fobs. [Yale Z-Wave Module 2 guide, Keyless Connected section](https://yalehome.co.uk/media/wysiwyg/Z-wave-module-manual.pdf) · [Yale Keyless support](https://yalehome.co.uk/support/product-support/keyless/)
 

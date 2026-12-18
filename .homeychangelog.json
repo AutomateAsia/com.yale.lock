@@ -76,5 +76,8 @@
   },
   "1.4.28": {
     "en": "Resume timed PIN cleanup after a restart, accept delayed lock replies and correct legacy lock status reports."
+  },
+  "1.4.29": {
+    "en": "Set Silent, Quiet or Loud on the Keyless Connected keypad from Advanced settings or a Flow. Check the reported volume in Advanced Flow."
   }
 }

@@ -7,9 +7,11 @@ const { PinError, PIN_VERIFICATION_REQUIRED, PIN_VERIFIED_NAME_UNSAVED, UNVERIFI
 const { canSyncClock, diagnoseSchedules, syncClock, verifyClock } = require('../../lib/schedule-diagnostic');
 const { PILOT_SLOT, PILOT_RECHECK_DELAYS_MS, matchesSchedule, readPilotSchedule, writePilotSchedule } = require('../../lib/daily-schedule');
 const { clockHealth, decodeBattery, readBattery } = require('../../lib/lock-health');
+const { supportsVolume, readVolume, setVolume } = require('../../lib/keypad-volume');
 const { createPilotWindow } = require('../../lib/pilot-window');
 const { assertCurrentScheduleClock, changeRecurringSchedule, inspectRecurringSchedule, parseRecurringWindow } = require('../../lib/recurring-access');
 
+const SETTINGS_WAIT_MS = 8_000;
 const AUTO_SYNC_KEY = 'automaticClockSync';
 const CLOCK_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
 const CLOCK_CHECK_AFTER_POWER_MS = 10_000;
@@ -67,6 +69,10 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     if (this.getStoreValue(TIMED_PIN_PILOT)) this.#queuePilotCleanup(PILOT_STARTUP_CHECK_MS);
     this.#queueClockCheck(CLOCK_CHECK_AFTER_POWER_MS);
     if (this.zwaveNode) await this.#initBatteryHealth();
+    // Never apply a Homey default or a cached volume to the lock on upgrade.
+    if (supportsVolume(this.zwaveNode) && !this.getStoreValue(TIMED_PIN_PILOT)) {
+      await this.checkKeypadVolume().catch(() => this.error('Could not refresh keypad volume at startup.'));
+    }
   }
 
   onUninit() {
@@ -81,6 +87,57 @@ module.exports = class YaleKeylessDevice extends YaleLockDevice {
     this.#forgetPilotPin();
     this.#pendingPinUpdate = undefined;
     super.onUninit();
+  }
+
+  async onSettings({ changedKeys, newSettings }) {
+    if (!changedKeys.includes('keypad_volume')) return;
+    // Homey commits the choice when this callback succeeds. If the UI times out,
+    // let the original read-back finish under the node guard and mirror a late match.
+    let expired = false;
+    let timer;
+    try {
+      const mode = await Promise.race([
+        this.#changeVolume(newSettings.keypad_volume, () => expired),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            expired = true;
+            reject(new Error('Still checking the keypad volume. Reopen Advanced settings shortly before trying again.'));
+          }, SETTINGS_WAIT_MS);
+        }),
+      ]);
+      return `The lock confirmed keypad volume is ${mode}.`;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async setKeypadVolume(mode) {
+    return this.#changeVolume(mode, () => true);
+  }
+
+  async #changeVolume(mode, refresh) {
+    return this.#useNode(async node => {
+      const verified = await setVolume(node, mode, () => this.zwaveNode === node);
+      if (refresh()) await this.#mirrorVolume(verified);
+      return verified;
+    }, 'keypad volume');
+  }
+
+  async checkKeypadVolume() {
+    return this.#useNode(async node => {
+      const mode = await readVolume(node, () => this.zwaveNode === node);
+      await this.#mirrorVolume(mode);
+      return mode;
+    }, 'keypad volume');
+  }
+
+  async #mirrorVolume(mode) {
+    if (this.getSetting('keypad_volume') === mode) return;
+    try {
+      await this.setSettings({ keypad_volume: mode });
+    } catch {
+      throw new Error(`The lock confirmed ${mode}, but Homey could not refresh Advanced settings.`);
+    }
   }
 
   onPowerApplied() {

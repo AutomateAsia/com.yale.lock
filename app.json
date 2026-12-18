@@ -8,7 +8,7 @@
   "description": {
     "en": "Adds support for Yale Digital Locks"
   },
-  "version": "1.4.28",
+  "version": "1.4.29",
   "compatibility": ">=13.2.0",
   "author": {
     "name": "Mike Lim",
@@ -309,6 +309,87 @@
           }
         ]
       }
+    ],
+    "actions": [
+      {
+        "title": {
+          "en": "Check keypad volume"
+        },
+        "hint": {
+          "en": "Read the current volume from the lock and refresh Advanced settings."
+        },
+        "args": [
+          {
+            "name": "device",
+            "type": "device",
+            "filter": "driver_id=YD01CON"
+          }
+        ],
+        "tokens": [
+          {
+            "name": "volume",
+            "type": "string",
+            "title": {
+              "en": "Keypad volume"
+            },
+            "example": {
+              "en": "Quiet"
+            }
+          },
+          {
+            "name": "silent",
+            "type": "boolean",
+            "title": {
+              "en": "Keypad is silent"
+            },
+            "example": false
+          }
+        ],
+        "id": "check_keypad_volume"
+      },
+      {
+        "title": {
+          "en": "Set keypad volume"
+        },
+        "titleFormatted": {
+          "en": "Set keypad volume to [[volume]]"
+        },
+        "hint": {
+          "en": "Waits for the lock to confirm the volume. Programming beeps can still sound in Silent mode."
+        },
+        "args": [
+          {
+            "name": "device",
+            "type": "device",
+            "filter": "driver_id=YD01CON"
+          },
+          {
+            "name": "volume",
+            "type": "dropdown",
+            "values": [
+              {
+                "id": "silent",
+                "label": {
+                  "en": "Silent"
+                }
+              },
+              {
+                "id": "quiet",
+                "label": {
+                  "en": "Quiet"
+                }
+              },
+              {
+                "id": "loud",
+                "label": {
+                  "en": "Loud"
+                }
+              }
+            ]
+          }
+        ],
+        "id": "set_keypad_volume"
+      }
     ]
   },
   "drivers": [
@@ -363,7 +444,45 @@
         ],
         "associationGroupsOptions": {}
       },
-      "settings": [],
+      "settings": [
+        {
+          "id": "keypad_volume",
+          "type": "dropdown",
+          "label": {
+            "en": "Keypad volume"
+          },
+          "hint": {
+            "en": "Last volume confirmed by the lock. Choose Silent to mute normal keypad taps. Programming beeps can still sound."
+          },
+          "value": "unknown",
+          "values": [
+            {
+              "id": "unknown",
+              "label": {
+                "en": "Not verified"
+              }
+            },
+            {
+              "id": "silent",
+              "label": {
+                "en": "Silent"
+              }
+            },
+            {
+              "id": "quiet",
+              "label": {
+                "en": "Quiet"
+              }
+            },
+            {
+              "id": "loud",
+              "label": {
+                "en": "Loud"
+              }
+            }
+          ]
+        }
+      ],
       "id": "YD01CON"
     },
     {

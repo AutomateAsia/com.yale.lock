@@ -44,5 +44,19 @@
     ],
     "associationGroupsOptions": {}
   },
-  "settings": []
+  "settings": [
+    {
+      "id": "keypad_volume",
+      "type": "dropdown",
+      "label": { "en": "Keypad volume" },
+      "hint": { "en": "Last volume confirmed by the lock. Choose Silent to mute normal keypad taps. Programming beeps can still sound." },
+      "value": "unknown",
+      "values": [
+        { "id": "unknown", "label": { "en": "Not verified" } },
+        { "id": "silent", "label": { "en": "Silent" } },
+        { "id": "quiet", "label": { "en": "Quiet" } },
+        { "id": "loud", "label": { "en": "Loud" } }
+      ]
+    }
+  ]
 }
