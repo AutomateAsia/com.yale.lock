@@ -104,3 +104,119 @@ test('existing alarms and manual, touchpad, Homey and relock events keep their m
   }
   device.onUninit();
 });
+
+function volumeFixture() {
+  const { device, node, sent, actions } = fixture();
+  const levels = [];
+  const settings = { keypad_volume: 'silent' };
+  let level = 3;
+  const config = new EventEmitter();
+  node.CommandClass.COMMAND_CLASS_CONFIGURATION = config;
+  device.getSetting = key => settings[key];
+  device.setSettings = async patch => Object.assign(settings, patch);
+  config.CONFIGURATION_GET = async () => ({ 'Parameter Number': 1, 'Configuration Value': Buffer.from([level]) });
+  config.CONFIGURATION_SET = async args => { level = args['Configuration Value'][0]; levels.push(level); };
+  return { device, config, levels, settings, sent, listeners: actions, node };
+}
+
+test('only YD01CON exposes volume and the action choices match the setting', () => {
+  const volumes = manifest.drivers.filter(d => d.settings?.some(s => s.id === 'keypad_volume'));
+  assert.deepEqual(volumes.map(d => d.id), ['YD01CON']);
+  const volume = volumes[0].settings.find(s => s.id === 'keypad_volume');
+  assert.equal(volume.value, 'unknown');
+  assert.equal(volume.zwave, undefined);
+  assert.deepEqual(volume.values.map(item => item.id), ['unknown', 'silent', 'quiet', 'loud']);
+  const device = { name: 'device', type: 'device', filter: 'driver_id=YD01CON' };
+  const set = manifest.flow.actions.find(a => a.id === 'set_keypad_volume');
+  const check = manifest.flow.actions.find(a => a.id === 'check_keypad_volume');
+  assert.equal(set.tokens, undefined);
+  assert.deepEqual(set.args, [device, { name: 'volume', type: 'dropdown', values: volume.values.slice(1) }]);
+  assert.deepEqual(check.args, [device]);
+  assert.deepEqual(check.tokens.map(t => [t.name, t.type]), [['volume', 'string'], ['silent', 'boolean']]);
+});
+
+test('other YD01CON fingerprints retain lock controls without any configuration traffic', async () => {
+  const { node, config, device, levels } = volumeFixture();
+  node.productTypeId = 46881;
+  node.productId = 33824;
+  config.CONFIGURATION_GET = assert.fail;
+  await device.onInit();
+  assert.equal(device.locked, true);
+  await assert.rejects(device.setKeypadVolume('loud'), /unavailable/);
+  assert.deepEqual(levels, []);
+  device.onUninit();
+});
+
+test('startup only reads volume, Advanced settings only act on deliberate changes', async () => {
+  const { device, levels, sent, settings } = volumeFixture();
+  await device.onInit();
+  assert.equal(settings.keypad_volume, 'loud');
+  await device.onSettings({ changedKeys: ['other'], newSettings: { keypad_volume: 'silent' } });
+  assert.deepEqual(levels, []);
+  const change = keypad_volume => device.onSettings({ changedKeys: ['keypad_volume'], newSettings: { keypad_volume } });
+  await assert.rejects(change('unknown'), /Choose/);
+  assert.match(await change('quiet'), /confirmed.*quiet/);
+  assert.deepEqual(levels, [2]);
+  assert.equal(settings.keypad_volume, 'loud'); // Homey itself commits the setting after onSettings.
+  assert.deepEqual(sent, []);
+  device.onUninit();
+});
+
+test('volume actions update Advanced settings and return live Advanced Flow tags', async () => {
+  const { device, levels, settings, sent, listeners } = volumeFixture();
+  await device.onInit();
+  const set = listeners.get('set_keypad_volume');
+  const check = listeners.get('check_keypad_volume');
+  await assert.rejects(set({ device }), /Choose/);
+  assert.deepEqual(await check({ device }), { volume: 'Loud', silent: false });
+  assert.equal(await set({ device, volume: 'silent' }), true);
+  assert.equal(settings.keypad_volume, 'silent');
+  assert.deepEqual(await check({ device }), { volume: 'Silent', silent: true });
+  assert.deepEqual(levels, [1]);
+  assert.deepEqual(sent, []);
+  device.onUninit();
+});
+
+test('volume operations share the paired node guard and reject unverified writes', async () => {
+  const { device, config, settings, levels } = volumeFixture();
+  await device.onInit();
+  const read = device.checkKeypadVolume();
+  await assert.rejects(device.setKeypadVolume('silent'), /operation is in progress/);
+  await read;
+  config.CONFIGURATION_SET = async () => {};
+  await assert.rejects(device.setKeypadVolume('silent'), /did not confirm/);
+  assert.equal(settings.keypad_volume, 'loud');
+  assert.deepEqual(levels, []);
+  device.onUninit();
+  await assert.rejects(device.checkKeypadVolume(), /unavailable/);
+});
+
+test('a late settings confirmation updates Homey after the UI deadline without repeating SET', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { device, config, levels, settings } = volumeFixture();
+  await device.onInit();
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const get = config.CONFIGURATION_GET;
+  let reads = 0;
+  config.CONFIGURATION_GET = async () => {
+    reads++;
+    return reads === 1 ? get() : undefined;
+  };
+  const change = device.onSettings({ changedKeys: ['keypad_volume'], newSettings: { keypad_volume: 'silent' } });
+  const pending = assert.rejects(change, /Still checking/);
+  await flush();
+  t.mock.timers.tick(6000);
+  await flush();
+  t.mock.timers.tick(500);
+  await flush();
+  t.mock.timers.tick(1500);
+  await pending;
+  assert.equal(settings.keypad_volume, 'loud');
+  await assert.rejects(device.setKeypadVolume('silent'), /operation is in progress/);
+  config.emit('report', { name: 'CONFIGURATION_REPORT' }, await get());
+  await flush();
+  assert.equal(settings.keypad_volume, 'silent');
+  assert.equal(config.listenerCount('report'), 0);
+  assert.deepEqual(levels, [1]);
+  device.onUninit();
+});
