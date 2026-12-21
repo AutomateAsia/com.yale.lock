@@ -1,0 +1,54 @@
+:root { color-scheme: light dark; }
+body {
+  margin: 0;
+  color: var(--homey-text-color, light-dark(#202822, #f2f7f3));
+  background: var(--homey-background-color, light-dark(#fff, #232624));
+  font-family: var(--homey-font-family, system-ui, sans-serif);
+}
+.battery-card {
+  box-sizing: border-box;
+  min-height: 136px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+}
+.battery-icon {
+  flex: 0 0 36px;
+  height: 20px;
+  position: relative;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-radius: 5px;
+  padding: 3px;
+  color: var(--homey-text-color-success, light-dark(#17604b, #9de3be));
+}
+.battery-icon::after {
+  content: "";
+  position: absolute;
+  inset: 4px -5px 4px auto;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: currentColor;
+}
+.battery-icon span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: currentColor;
+}
+.battery-details { min-width: 0; }
+.battery-details p { margin: 0; }
+.lock-name {
+  font-size: 14px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.battery-level { font-size: 32px; line-height: 1.2; font-weight: 730; }
+.battery-description, time { font-size: 13px; line-height: 1.4; }
+time { color: var(--homey-text-color-light, light-dark(#43524a, #c1ccc5)); }
+.battery-card[data-low="true"] :is(.battery-description, .battery-icon) {
+  color: var(--homey-text-color-danger, light-dark(#99351c, #ffaf96));
+}

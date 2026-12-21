@@ -3,6 +3,9 @@
   "title": {
     "en": "The tamper alarm is set off"
   },
+  "titleFormatted": {
+    "en": "The tamper alarm reports [[alarmtype]]"
+  },
   "args": [
     {
       "name": "device",

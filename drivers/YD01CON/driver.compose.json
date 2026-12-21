@@ -4,8 +4,12 @@
     "en": "YD-01-CON Smart Living"
   },
   "capabilities": [
-    "locked"
+    "locked",
+    "measure_battery"
   ],
+  "energy": {
+    "batteries": ["AA", "AA", "AA", "AA"]
+  },
   "images": {
     "large": "/drivers/YD01CON/assets/images/large.jpg",
     "small": "/drivers/YD01CON/assets/images/small.jpg"
@@ -40,5 +44,19 @@
     ],
     "associationGroupsOptions": {}
   },
-  "settings": []
+  "settings": [
+    {
+      "id": "keypad_volume",
+      "type": "dropdown",
+      "label": { "en": "Keypad volume" },
+      "hint": { "en": "Last volume confirmed by the lock. Choose Silent to mute normal keypad taps. Programming beeps can still sound." },
+      "value": "unknown",
+      "values": [
+        { "id": "unknown", "label": { "en": "Not verified" } },
+        { "id": "silent", "label": { "en": "Silent" } },
+        { "id": "quiet", "label": { "en": "Quiet" } },
+        { "id": "loud", "label": { "en": "Loud" } }
+      ]
+    }
+  ]
 }

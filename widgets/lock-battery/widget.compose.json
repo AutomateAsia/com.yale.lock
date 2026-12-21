@@ -1,0 +1,12 @@
+{
+  "name": { "en": "Yale lock battery" },
+  "height": 136,
+  "settings": [{
+    "id": "lock",
+    "type": "autocomplete",
+    "title": { "en": "Yale lock" }
+  }],
+  "api": {
+    "getReading": { "method": "GET", "path": "/:deviceId" }
+  }
+}

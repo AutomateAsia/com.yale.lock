@@ -3,6 +3,9 @@
   "title": {
     "en": "The battery alarm is set off"
   },
+  "titleFormatted": {
+    "en": "The battery alarm reports [[alarmtype]]"
+  },
   "args": [
     {
       "name": "device",
