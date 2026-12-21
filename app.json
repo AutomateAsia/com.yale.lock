@@ -1,4 +1,5 @@
 {
+  "_comment": "This file is generated. Please edit .homeycompose/app.json instead.",
   "id": "com.yale.lock",
   "sdk": 3,
   "name": {
@@ -35,18 +36,62 @@
     "large": "/assets/images/large.jpg",
     "small": "/assets/images/small.jpg"
   },
+  "brandColor": "#17604b",
+  "platforms": [
+    "local"
+  ],
   "flow": {
     "triggers": [
       {
-        "id": "homey_unlocked",
+        "id": "auto_locked",
         "title": {
-          "en": "Unlocked by Z-Wave"
+          "en": "Auto Locked"
+        },
+        "args": [
+          {
+            "name": "device",
+            "type": "device",
+            "filter": "driver_id=YRD256|YDD424|YFM40|YDM3168|YDM4109|YKFCON|YD01CON|YDCONL1"
+          }
+        ]
+      },
+      {
+        "id": "battery_alarm",
+        "title": {
+          "en": "The battery alarm is set off"
+        },
+        "titleFormatted": {
+          "en": "The battery alarm reports [[alarmtype]]"
         },
         "args": [
           {
             "name": "device",
             "type": "device",
             "filter": "driver_id=YRD220|YRD256|YDD424|YFM40|YDM3168|YDM4109|YKFCON|YD01CON|YDCONL1|YDR446"
+          },
+          {
+            "name": "alarmtype",
+            "type": "dropdown",
+            "values": [
+              {
+                "id": "1",
+                "label": {
+                  "en": "Low Battery"
+                }
+              },
+              {
+                "id": "2",
+                "label": {
+                  "en": "Critically Low Battery"
+                }
+              },
+              {
+                "id": "3",
+                "label": {
+                  "en": "Battery Too Low To Operate"
+                }
+              }
+            ]
           }
         ]
       },
@@ -64,9 +109,82 @@
         ]
       },
       {
+        "id": "homey_unlocked",
+        "title": {
+          "en": "Unlocked by Z-Wave"
+        },
+        "args": [
+          {
+            "name": "device",
+            "type": "device",
+            "filter": "driver_id=YRD220|YRD256|YDD424|YFM40|YDM3168|YDM4109|YKFCON|YD01CON|YDCONL1|YDR446"
+          }
+        ]
+      },
+      {
+        "id": "manual_locked",
+        "title": {
+          "en": "Locked by thumbturn"
+        },
+        "args": [
+          {
+            "name": "device",
+            "type": "device",
+            "filter": "driver_id=YRD220|YRD256|YDD424|YFM40|YDM3168|YDM4109|YKFCON|YD01CON|YDCONL1|YDR446"
+          }
+        ]
+      },
+      {
         "id": "manual_unlocked",
         "title": {
           "en": "Unlocked by thumbturn"
+        },
+        "args": [
+          {
+            "name": "device",
+            "type": "device",
+            "filter": "driver_id=YRD220|YRD256|YDD424|YFM40|YDM3168|YDM4109|YKFCON|YD01CON|YDCONL1|YDR446"
+          }
+        ]
+      },
+      {
+        "id": "tamper_alarm",
+        "title": {
+          "en": "The tamper alarm is set off"
+        },
+        "titleFormatted": {
+          "en": "The tamper alarm reports [[alarmtype]]"
+        },
+        "args": [
+          {
+            "name": "device",
+            "type": "device",
+            "filter": "driver_id=YRD220|YRD256|YDD424|YFM40|YDM3168|YDM4109|YKFCON|YD01CON|YDCONL1|YDR446"
+          },
+          {
+            "name": "alarmtype",
+            "type": "dropdown",
+            "values": [
+              {
+                "id": "1",
+                "label": {
+                  "en": "Too many keypad attempts"
+                }
+              },
+              {
+                "id": "2",
+                "label": {
+                  "en": "Lock damaged"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "touchpad_locked",
+        "title": {
+          "en": "Locked by touchpad"
         },
         "args": [
           {
@@ -115,40 +233,14 @@
         ]
       },
       {
-        "id": "manual_locked",
-        "title": {
-          "en": "Locked by thumbturn"
-        },
-        "args": [
-          {
-            "name": "device",
-            "type": "device",
-            "filter": "driver_id=YRD220|YRD256|YDD424|YFM40|YDM3168|YDM4109|YKFCON|YD01CON|YDCONL1|YDR446"
-          }
-        ]
-      },
-      {
-        "id": "touchpad_locked",
-        "title": {
-          "en": "Locked by touchpad"
-        },
-        "args": [
-          {
-            "name": "device",
-            "type": "device",
-            "filter": "driver_id=YRD220|YRD256|YDD424|YFM40|YDM3168|YDM4109|YKFCON|YD01CON|YDCONL1|YDR446"
-          }
-        ]
-      },
-      {
         "id": "button_unlocked",
         "title": {
           "en": "Unlocked by button"
         },
         "args": [
           {
-            "name": "device",
             "type": "device",
+            "name": "device",
             "filter": "driver_id=YDD424"
           }
         ]
@@ -160,98 +252,97 @@
         },
         "args": [
           {
-            "name": "device",
             "type": "device",
+            "name": "device",
             "filter": "driver_id=YDD424"
           }
         ]
-      },
+      }
+    ],
+    "actions": [
       {
-        "id": "auto_locked",
         "title": {
-          "en": "Auto Locked"
+          "en": "Check keypad volume"
+        },
+        "hint": {
+          "en": "Read the current volume from the lock and refresh Advanced settings."
         },
         "args": [
           {
             "name": "device",
             "type": "device",
-            "filter": "driver_id=YRD256|YDD424|YFM40|YDM3168|YDM4109|YKFCON|YD01CON|YDCONL1"
+            "filter": "driver_id=YD01CON"
           }
-        ]
-      },
-      {
-        "id": "tamper_alarm",
-        "title": {
-          "en": "The tamper alarm is set off"
-        },
-        "args": [
+        ],
+        "tokens": [
           {
-            "name": "device",
-            "type": "device",
-            "filter": "driver_id=YRD220|YRD256|YDD424|YFM40|YDM3168|YDM4109|YKFCON|YD01CON|YDCONL1|YDR446"
+            "name": "volume",
+            "type": "string",
+            "title": {
+              "en": "Keypad volume"
+            },
+            "example": {
+              "en": "Quiet"
+            }
           },
           {
-            "name": "alarmtype",
+            "name": "silent",
+            "type": "boolean",
+            "title": {
+              "en": "Keypad is silent"
+            },
+            "example": false
+          }
+        ],
+        "id": "check_keypad_volume"
+      },
+      {
+        "title": {
+          "en": "Set keypad volume"
+        },
+        "titleFormatted": {
+          "en": "Set keypad volume to [[volume]]"
+        },
+        "hint": {
+          "en": "Waits for the lock to confirm the volume. Programming beeps can still sound in Silent mode."
+        },
+        "args": [
+          {
+            "name": "device",
+            "type": "device",
+            "filter": "driver_id=YD01CON"
+          },
+          {
+            "name": "volume",
             "type": "dropdown",
             "values": [
               {
-                "id": "1",
+                "id": "silent",
                 "label": {
-                  "en": "Too many keypad attempts"
+                  "en": "Silent"
                 }
               },
               {
-                "id": "2",
+                "id": "quiet",
                 "label": {
-                  "en": "Lock damaged"
+                  "en": "Quiet"
+                }
+              },
+              {
+                "id": "loud",
+                "label": {
+                  "en": "Loud"
                 }
               }
             ]
           }
-        ]
-      },
-      {
-        "id": "battery_alarm",
-        "title": {
-          "en": "The battery alarm is set off"
-        },
-        "args": [
-          {
-            "name": "device",
-            "type": "device",
-            "filter": "driver_id=YRD220|YRD256|YDD424|YFM40|YDM3168|YDM4109|YKFCON|YD01CON|YDCONL1|YDR446"
-          },
-          {
-            "name": "alarmtype",
-            "type": "dropdown",
-            "values": [
-              {
-                "id": "1",
-                "label": {
-                  "en": "Low Battery"
-                }
-              },
-              {
-                "id": "2",
-                "label": {
-                  "en": "Critically Low Battery"
-                }
-              },
-              {
-                "id": "3",
-                "label": {
-                  "en": "Battery Too Low To Operate"
-                }
-              }
-            ]
-          }
-        ]
+        ],
+        "id": "set_keypad_volume"
       }
     ]
   },
   "drivers": [
     {
-      "id": "YD01CON",
       "class": "lock",
       "name": {
         "en": "YD-01-CON Smart Living"
@@ -268,10 +359,12 @@
           297
         ],
         "productTypeId": [
-          7,46881
+          7,
+          46881
         ],
         "productId": [
-          1,33824
+          1,
+          33824
         ],
         "requireSecure": true,
         "learnmode": {
@@ -291,10 +384,48 @@
         ],
         "associationGroupsOptions": {}
       },
-      "settings": []
+      "settings": [
+        {
+          "id": "keypad_volume",
+          "type": "dropdown",
+          "label": {
+            "en": "Keypad volume"
+          },
+          "hint": {
+            "en": "Last volume confirmed by the lock. Choose Silent to mute normal keypad taps. Programming beeps can still sound."
+          },
+          "value": "unknown",
+          "values": [
+            {
+              "id": "unknown",
+              "label": {
+                "en": "Not verified"
+              }
+            },
+            {
+              "id": "silent",
+              "label": {
+                "en": "Silent"
+              }
+            },
+            {
+              "id": "quiet",
+              "label": {
+                "en": "Quiet"
+              }
+            },
+            {
+              "id": "loud",
+              "label": {
+                "en": "Loud"
+              }
+            }
+          ]
+        }
+      ],
+      "id": "YD01CON"
     },
     {
-      "id": "YDCONL1",
       "class": "lock",
       "name": {
         "en": "Conexis L1"
@@ -334,10 +465,10 @@
         ],
         "associationGroupsOptions": {}
       },
-      "settings": []
+      "settings": [],
+      "id": "YDCONL1"
     },
     {
-      "id": "YDD424",
       "class": "lock",
       "name": {
         "en": "YDD424 Fingerprint Deadbolt"
@@ -379,10 +510,10 @@
         ],
         "associationGroupsOptions": {}
       },
-      "settings": []
+      "settings": [],
+      "id": "YDD424"
     },
     {
-      "id": "YDM3168",
       "class": "lock",
       "name": {
         "en": "YDM3168 Mortise Lock"
@@ -423,10 +554,10 @@
         ],
         "associationGroupsOptions": {}
       },
-      "settings": []
+      "settings": [],
+      "id": "YDM3168"
     },
     {
-      "id": "YDM4109",
       "class": "lock",
       "name": {
         "en": "YDM4109 Fingerprint Mortise Lock"
@@ -468,10 +599,10 @@
         ],
         "associationGroupsOptions": {}
       },
-      "settings": []
+      "settings": [],
+      "id": "YDM4109"
     },
     {
-      "id": "YDR446",
       "class": "lock",
       "name": {
         "en": "YDR446 Assure Lock Keyless"
@@ -513,10 +644,10 @@
         ],
         "associationGroupsOptions": {}
       },
-      "settings": []
+      "settings": [],
+      "id": "YDR446"
     },
     {
-      "id": "YFM40",
       "class": "lock",
       "name": {
         "en": "YFM40 Fingerprint Mortise Lock"
@@ -557,10 +688,10 @@
         ],
         "associationGroupsOptions": {}
       },
-      "settings": []
+      "settings": [],
+      "id": "YFM40"
     },
     {
-      "id": "YKFCON",
       "class": "lock",
       "name": {
         "en": "YKFCON Keyfree Connected"
@@ -600,10 +731,10 @@
         ],
         "associationGroupsOptions": {}
       },
-      "settings": []
+      "settings": [],
+      "id": "YKFCON"
     },
     {
-      "id": "YRD220",
       "class": "lock",
       "name": {
         "en": "YRD220 Real Living"
@@ -730,10 +861,10 @@
             }
           ]
         }
-      ]
+      ],
+      "id": "YRD220"
     },
     {
-      "id": "YRD256",
       "class": "lock",
       "name": {
         "en": "Yale Real Living Assure Lock SL Key Free Touchscreen Deadbolt YRD256"
@@ -1052,7 +1183,8 @@
             }
           ]
         }
-      ]
+      ],
+      "id": "YRD256"
     }
   ]
 }

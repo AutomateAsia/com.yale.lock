@@ -1,177 +1,79 @@
 'use strict';
 
-const Homey = require('homey');
-const ZwaveDevice = require('homey-meshdriver').ZwaveDevice;
+const YaleLockDevice = require('../../lib/yale-lock-device');
+const { supportsVolume, readVolume, setVolume } = require('../../lib/keypad-volume');
 
-class YKFCON extends ZwaveDevice {
-	onMeshInit() {
+const SETTINGS_WAIT_MS = 8_000;
 
-		// enable debugging
-		this.enableDebug();
+module.exports = class YaleKeylessDevice extends YaleLockDevice {
+  #volumeBusy = false;
 
-		// print the node's info to the console
-		this.printNode();
+  async onInit() {
+    await super.onInit();
+    // Learn the lock's current setting. Never send a default on startup.
+    if (supportsVolume(this.zwaveNode)) {
+      await this.checkKeypadVolume().catch(() => this.error('Could not refresh keypad volume at startup.'));
+    }
+  }
 
-		// register capabilities for this device
-		this.registerCapability('locked', 'DOOR_LOCK',{
-			getOpts: {
-				getOnStart : true,
-			},
-			get: 'DOOR_LOCK_OPERATION_GET',
-			set: 'DOOR_LOCK_OPERATION_SET',
-			setParser: value =>({
-				'Door Lock Mode': ( value ) ? 'Door Secured' : 'Door Unsecured'
-			}),
-			report: 'DOOR_LOCK_OPERATION_REPORT',
-			reportParser(report) {
-				console.log(report);
-				return report['Door Lock Mode'] === 'Door Secured';
-			}
-		});
+  async #useNode(operation) {
+    if (this.#volumeBusy) throw new Error('Another keypad volume operation is in progress.');
+    this.#volumeBusy = true;
+    try {
+      return await operation(this.zwaveNode);
+    } finally {
+      this.#volumeBusy = false;
+    }
+  }
 
-		let manual_unlocked = new Homey.FlowCardTriggerDevice('manual_unlocked');
-		manual_unlocked.register();
+  async onSettings({ changedKeys, newSettings }) {
+    if (!changedKeys.includes('keypad_volume')) return;
+    // Homey commits the choice when this callback succeeds. If the UI times out,
+    // let the original read-back finish under the node guard and mirror a late match.
+    let expired = false;
+    let timer;
+    try {
+      const mode = await Promise.race([
+        this.#changeVolume(newSettings.keypad_volume, () => expired),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            expired = true;
+            reject(new Error('Still checking the keypad volume. Reopen Advanced settings shortly before trying again.'));
+          }, SETTINGS_WAIT_MS);
+        }),
+      ]);
+      return `The lock confirmed keypad volume is ${mode}.`;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
-		let manual_locked = new Homey.FlowCardTriggerDevice('manual_locked');
-		manual_locked.register();
+  async setKeypadVolume(mode) {
+    return this.#changeVolume(mode, () => true);
+  }
 
-		let user_unlocked = new Homey.FlowCardTriggerDevice('user_unlocked');
-		user_unlocked.register();
+  async #changeVolume(mode, refresh) {
+    return this.#useNode(async node => {
+      const verified = await setVolume(node, mode, () => this.zwaveNode === node);
+      if (refresh()) await this.#mirrorVolume(verified);
+      return verified;
+    });
+  }
 
-		let touchpad_unlocked = new Homey.FlowCardTriggerDevice('touchpad_unlocked');
-		touchpad_unlocked.register();
+  async checkKeypadVolume() {
+    return this.#useNode(async node => {
+      const mode = await readVolume(node, () => this.zwaveNode === node);
+      await this.#mirrorVolume(mode);
+      return mode;
+    });
+  }
 
-		let touchpad_locked = new Homey.FlowCardTriggerDevice('touchpad_locked');
-		touchpad_locked.register();
-
-		// let button_unlocked = new Homey.FlowCardTriggerDevice('button_unlocked');
-		// button_unlocked.register();
-		//
-		// let button_locked = new Homey.FlowCardTriggerDevice('button_locked');
-		// button_locked.register();
-
-		let homey_unlocked = new Homey.FlowCardTriggerDevice('homey_unlocked');
-		homey_unlocked.register();
-
-		let homey_locked = new Homey.FlowCardTriggerDevice('homey_locked');
-		homey_locked.register();
-
-		let auto_locked = new Homey.FlowCardTriggerDevice('auto_locked');
-		auto_locked.register();
-
-		let tamper_alarm = new Homey.FlowCardTriggerDevice('tamper_alarm');
-		tamper_alarm.register();
-
-		let battery_alarm = new Homey.FlowCardTriggerDevice('battery_alarm');
-		battery_alarm.register();
-
-
-		this.registerCapability('locked', 'ALARM', {
-			report: 'ALARM_REPORT',
-			reportParser(report) {
-
-				if (report.hasOwnProperty("Alarm Type")) {
-
-					if (report['Alarm Type'] == '19' && report.hasOwnProperty("Alarm Level")) {
-						//unlock by pin
-						const tokens = {
-							"userid": report['Alarm Level']
-						}
-						user_unlocked.trigger(this, tokens, null);
-						touchpad_unlocked.trigger(this, null, null);
-						return false;
-					}
-
-					if (report['Alarm Type'] == '21' && report.hasOwnProperty("Alarm Level")) {
-						//lock from back
-						if (report['Alarm Level'] == '1'){
-							manual_locked.trigger(this, null, null);
-						}
-						//lock from front
-						if (report['Alarm Level'] == '2'){
-							touchpad_locked.trigger(this, null, null);
-						}
-						// //lock by button
-						// if (report['Alarm Level'] == '3'){
-						// 	button_locked.trigger(this, null, null);
-						// }
-						return true;
-					}
-
-					if (report['Alarm Type'] == '22' && report.hasOwnProperty("Alarm Level")) {
-						if (report['Alarm Level'] == '2'){
-							// button_unlocked.trigger(this, null, null);
-						}else{
-							//report['Alarm Level'] == '1'
-							//unlock by thumbturn
-							manual_unlocked.trigger(this, null, null);
-						}
-						return false;
-					}
-
-					if (report['Alarm Type'] == '24' && report.hasOwnProperty("Alarm Level")) {
-						//locked via Homey
-						homey_locked.trigger(this, null, null);
-						return true;
-					}
-
-					if (report['Alarm Type'] == '25' && report.hasOwnProperty("Alarm Level")) {
-						//unlock via Homey
-						homey_unlocked.trigger(this, null, null);
-						return false;
-					}
-
-					if (report['Alarm Type'] == '27' && report.hasOwnProperty("Alarm Level")) {
-						if (report['Alarm Level'] == '1'){
-							//autolocked
-							auto_locked.trigger(this, null, null);
-						}
-						return true;
-
-					}
-
-					if (report['Alarm Type'] == '161' && report.hasOwnProperty("Alarm Level")) {
-						//tamper alarm
-						const state = {
-							"alarmtype": report['Alarm Level']
-						};
-						tamper_alarm.trigger(this, null, state);
-						return null;
-					}
-
-					if (report['Alarm Type'] == '167' && report.hasOwnProperty("Alarm Level")) {
-						// Low battery
-						const state = {
-							"alarmtype": '1'
-						};
-						battery_alarm.trigger(this, null, state);
-						return null;
-					}
-
-					if (report['Alarm Type'] == '168' && report.hasOwnProperty("Alarm Level")) {
-						// Critically low battery
-						const state = {
-							"alarmtype": '2'
-						};
-						battery_alarm.trigger(this, null, state);
-						return null;
-					}
-
-					if (report['Alarm Type'] == '169' && report.hasOwnProperty("Alarm Level")) {
-						// Battery too low to operate
-						const state = {
-							"alarmtype": '3'
-						};
-						battery_alarm.trigger(this, null, state);
-						return null;
-					}
-				}
-
-				return null;
-			}
-		});
-
-	}
-}
-
-module.exports = YKFCON;
+  async #mirrorVolume(mode) {
+    if (this.getSetting('keypad_volume') === mode) return;
+    try {
+      await this.setSettings({ keypad_volume: mode });
+    } catch {
+      throw new Error(`The lock confirmed ${mode}, but Homey could not refresh Advanced settings.`);
+    }
+  }
+};
